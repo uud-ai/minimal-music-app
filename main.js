@@ -2173,6 +2173,47 @@ let events = [];
 let currentEvent = null;  // { id, title, type, date, blocks }
 let pickTarget = null;    // { blockId } — в какой блок добавляем треки из поиска
 let playingBlock = null;  // { eventId, blockId } — какой блок сейчас звучит
+let eventSaveRevision = 0;
+let pendingEventSaves = 0;
+let undoEventSnapshot = null;
+let undoEventTimer = null;
+
+const EVENT_SAVE_LABELS = {
+    saving: 'Сохраняем…',
+    saved: 'Сохранено',
+    local: 'Сохранено на устройстве',
+    error: 'Ошибка сохранения'
+};
+
+function setEventSaveState(state, revision = eventSaveRevision) {
+    if (revision !== eventSaveRevision) return;
+    const status = document.getElementById('event-save-status');
+    if (!status) return;
+    status.dataset.state = state;
+    status.textContent = EVENT_SAVE_LABELS[state] || EVENT_SAVE_LABELS.error;
+}
+
+function setUndoEventSnapshot() {
+    clearTimeout(undoEventTimer);
+    undoEventSnapshot = structuredClone(currentEvent);
+    undoEventTimer = setTimeout(() => {
+        undoEventSnapshot = null;
+        document.querySelector('.event-undo')?.remove();
+    }, 10_000);
+}
+
+function clearUndoEventSnapshot() {
+    clearTimeout(undoEventTimer);
+    undoEventTimer = null;
+    undoEventSnapshot = null;
+    document.querySelector('.event-undo')?.remove();
+}
+
+window.addEventListener('beforeunload', (event) => {
+    if (pendingEventSaves === 0) return;
+    event.preventDefault();
+    event.returnValue = '';
+});
 
 function newBlockId() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -2493,6 +2534,9 @@ function openEvent(ev) {
     ev.blocks = (ev.blocks || []).map(b => ({ ...b, tracks: b.tracks || [] }));
     ev.emergencyTracks = Array.isArray(ev.emergencyTracks) ? ev.emergencyTracks : [];
     currentEvent = ev;
+    eventSaveRevision++;
+    setEventSaveState(eventsOffline ? 'local' : 'saved');
+    clearUndoEventSnapshot();
     pushAutoBackup(localStorage, currentEvent.uid || 'offline', currentEvent);
     startRequests(ev);
     renderEventDetail();
@@ -2502,13 +2546,17 @@ function openEvent(ev) {
 // Сохраняем мероприятие целиком — блоков немного, а так проще не разъехаться
 async function saveEvent({ retryRemote = false } = {}) {
     if (!currentEvent) return;
+    const revision = ++eventSaveRevision;
+    setEventSaveState('saving', revision);
     if (eventsOffline && (!navigator.onLine || !retryRemote)) {
         currentEvent._autoBackupCount = pushAutoBackup(localStorage, currentEvent.uid || 'offline', currentEvent);
         storeOfflineEvent(currentEvent);
+        setEventSaveState('local', revision);
         return;
     }
     if (!navigator.onLine) {
         preserveCurrentEventOffline();
+        setEventSaveState('local', revision);
         showConnectionStatus(
             'offline',
             'Нет интернета. Изменения сохранены на устройстве; синхронизируйте их после подключения.'
@@ -2517,6 +2565,7 @@ async function saveEvent({ retryRemote = false } = {}) {
     }
 
     const wasOffline = eventsOffline;
+    pendingEventSaves++;
     try {
         const fb = await loadFirebase();
         await fb.authReady;
@@ -2524,6 +2573,7 @@ async function saveEvent({ retryRemote = false } = {}) {
         const { id, title, date, type, blocks, emergencyTracks } = currentEvent;
         await fb.updateDoc(fb.doc(fb.db, "events", id), { title, date, type, blocks, emergencyTracks });
         eventsOffline = false;
+        setEventSaveState('saved', revision);
         if (getOfflineEvents()[id]) storeOfflineEvent(currentEvent);
         syncPublicTitle(currentEvent);
         if (wasOffline && !eventsView.classList.contains('hidden')) {
@@ -2537,6 +2587,7 @@ async function saveEvent({ retryRemote = false } = {}) {
         console.error("Ошибка сохранения мероприятия:", error);
         if (!navigator.onLine || ['unavailable', 'deadline-exceeded', 'network-request-failed'].includes(error?.code)) {
             preserveCurrentEventOffline();
+            setEventSaveState('local', revision);
             showConnectionStatus(
                 'offline',
                 'Сервер недоступен. Изменения сохранены на устройстве; повторите синхронизацию позже.',
@@ -2544,8 +2595,20 @@ async function saveEvent({ retryRemote = false } = {}) {
             );
             return;
         }
+        setEventSaveState('error', revision);
         alert("Не удалось сохранить изменения.");
+    } finally {
+        pendingEventSaves = Math.max(0, pendingEventSaves - 1);
     }
+}
+
+function undoEventChange() {
+    if (!currentEvent || !undoEventSnapshot) return;
+    const restored = undoEventSnapshot;
+    clearUndoEventSnapshot();
+    Object.assign(currentEvent, restored);
+    saveEvent();
+    renderEventDetail();
 }
 
 function downloadJson(filename, value) {
@@ -2632,6 +2695,12 @@ function renderEventDetail() {
             dataset: { field: 'title' },
             'aria-label': 'Название мероприятия'
         }),
+        el('div', { class: 'event-save-status', id: 'event-save-status', 'aria-live': 'polite' },
+            EVENT_SAVE_LABELS[eventsOffline ? 'local' : 'saved']),
+        undoEventSnapshot
+            ? el('button', { class: 'ghost-btn event-undo', dataset: { action: 'undo-event-change' } },
+                ico('arrowLeft'), 'Отменить последнее действие')
+            : null,
         el('div', { class: 'event-meta' },
             el('span', { class: 'event-type' }, ico(info.icon), info.label),
             el('input', {
@@ -2824,6 +2893,7 @@ eventsView.addEventListener('click', (e) => {
             playBlock(blockIndex, Number(target.dataset.track));
             break;
         case 'remove-track':
+            setUndoEventSnapshot();
             block.tracks.splice(Number(target.dataset.track), 1);
             saveEvent();
             renderEventDetail();
@@ -2839,10 +2909,14 @@ eventsView.addEventListener('click', (e) => {
         }
         case 'remove-block':
             if (block.tracks.length === 0 || confirm(`Удалить блок «${block.title}» вместе с треками?`)) {
+                setUndoEventSnapshot();
                 currentEvent.blocks.splice(blockIndex, 1);
                 saveEvent();
                 renderEventDetail();
             }
+            break;
+        case 'undo-event-change':
+            undoEventChange();
             break;
         case 'add-block': {
             const id = newBlockId();

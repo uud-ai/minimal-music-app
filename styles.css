@@ -760,6 +760,25 @@ header h1 {
     margin-bottom: 16px;
 }
 
+.event-save-status {
+    min-height: 1.25em;
+    color: var(--muted);
+    font-size: 0.78rem;
+}
+
+.event-save-status[data-state="saving"] {
+    color: var(--accent);
+}
+
+.event-save-status[data-state="error"] {
+    color: var(--danger);
+    font-weight: 650;
+}
+
+.event-undo {
+    align-self: flex-start;
+}
+
 #events-view .event-title-input {
     font-size: 1.75rem;
     line-height: 1.1;

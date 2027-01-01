@@ -238,6 +238,36 @@ test('account dialog: exposes labeled inputs, traps keyboard focus, and returns 
     await expect(page.locator(':focus')).toHaveAttribute('id', 'account-btn');
 });
 
+test('organizer safety: shows save state and can undo an accidental track removal', async ({ page, context }) => {
+    await installFirebaseStub(context);
+    await seedEventDatabase(page);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Мероприятия' }).click();
+    await page.locator('.event-card').filter({ hasText: 'E2E мероприятие' }).click();
+
+    await expect(page.locator('#event-save-status')).toHaveText('Сохранено');
+    await page.locator('.tl-head').click();
+    await expect(page.locator('.block-track-name')).toContainText('Тестовый аудиофайл');
+
+    await page.getByRole('button', { name: 'Убрать' }).click();
+    await expect(page.getByRole('button', { name: 'Отменить последнее действие' })).toBeVisible();
+    await expect(page.locator('.block-track-name')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Отменить последнее действие' }).click();
+    await expect(page.locator('.block-track-name')).toContainText('Тестовый аудиофайл');
+    await expect(page.getByRole('button', { name: 'Отменить последнее действие' })).toHaveCount(0);
+    await expect.poll(async () => (await readEventDatabase(page)).events['e2e-event'].blocks[0].tracks.length)
+        .toBe(1);
+    await expect(page.locator('#event-save-status')).toHaveText('Сохранено');
+
+    await page.getByRole('button', { name: 'Добавить блок' }).click();
+    const blockCount = await page.locator('.tl-block').count();
+    await page.locator('.tl-block').last().getByRole('button', { name: 'Удалить блок' }).click();
+    await expect(page.locator('.tl-block')).toHaveCount(blockCount - 1);
+    await page.getByRole('button', { name: 'Отменить последнее действие' }).click();
+    await expect(page.locator('.tl-block')).toHaveCount(blockCount);
+});
+
 test('guest order: submits a song and organizer accepts it into the event block', async ({ page, context }) => {
     await installFirebaseStub(context);
     await mockYoutubeSearch(context);
