@@ -15,6 +15,19 @@ const layouts = [
     { name: 'monitor', width: 1440, height: 960, nav: 'sticky', panel: 'flex' }
 ];
 
+async function expectAxeClean(page) {
+    const results = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+        .analyze();
+    expect(results.violations.map(({ id, nodes }) => ({
+        id,
+        targets: nodes.map((node) => ({
+            target: node.target.join(', '),
+            summary: node.failureSummary
+        }))
+    }))).toEqual([]);
+}
+
 test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('keep-screen-awake', 'off'));
 });
@@ -31,6 +44,8 @@ for (const layout of layouts) {
 
         await page.keyboard.press('Tab');
         await expect(page.locator(':focus')).toHaveAttribute('href', '#player-container');
+        await expect.poll(() => page.evaluate(() => getComputedStyle(document.activeElement).outlineWidth))
+            .toBe('2px');
 
         const layoutState = await page.evaluate(() => ({
             navPosition: getComputedStyle(document.querySelector('.bottom-nav')).position,
@@ -44,16 +59,15 @@ for (const layout of layouts) {
         expect(layoutState.pageWidth).toBeLessThanOrEqual(layoutState.viewportWidth);
     });
 
-    test(`${layout.name}: no WCAG 2.2 A/AA axe violations on initial screen`, async ({ page }) => {
-        await page.setViewportSize({ width: layout.width, height: layout.height });
-        await page.goto('/');
+    for (const colorScheme of ['light', 'dark']) {
+        test(`${layout.name}/${colorScheme}: no WCAG 2.2 A/AA axe violations on initial screen`, async ({ page }) => {
+            await page.setViewportSize({ width: layout.width, height: layout.height });
+            await page.emulateMedia({ colorScheme });
+            await page.goto('/');
 
-        const results = await new AxeBuilder({ page })
-            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
-            .analyze();
-
-        expect(results.violations).toEqual([]);
-    });
+            await expectAxeClean(page);
+        });
+    }
 }
 
 test('offline: cached app shell opens after network is disconnected', async ({ page, context }) => {
@@ -102,6 +116,7 @@ test('offline event: shows local readiness and syncs edits after reconnect', asy
     await eventCard.click();
 
     await expect(page.locator('.offline-note')).toContainText('изменения не сохранятся');
+    await expectAxeClean(page);
     await expect(page.locator('.readiness-checks')).toContainText('Аудиофайлы: 1 из 1');
     await expect(page.locator('.readiness-checks')).toContainText('1 треков требуют интернет');
     await page.getByRole('button', { name: 'Запустить «Проверочный блок»' }).click();
@@ -117,6 +132,7 @@ test('offline event: shows local readiness and syncs edits after reconnect', asy
     await context.setOffline(false);
     const connectionStatus = page.locator('#connection-status');
     await expect(connectionStatus).toContainText('Подключение восстановлено');
+    await expectAxeClean(page);
     await connectionStatus.getByRole('button', { name: 'Синхронизировать' }).click();
 
     await expect(page.locator('.offline-note')).toHaveCount(0);
@@ -149,21 +165,77 @@ test('organizer: opens an event, starts its block, and pauses/resumes playback',
     await expect(eventCard).toBeVisible();
     await eventCard.click();
     await expect(page.locator('.event-title-input')).toHaveValue('E2E мероприятие');
+    await expectAxeClean(page);
 
     await page.getByRole('button', { name: 'Запустить «Проверочный блок»' }).click();
     const audio = page.locator('#file-player');
     await expect.poll(() => audio.evaluate((element) => !element.paused)).toBe(true);
 
     await page.getByRole('button', { name: 'Режим ведущего', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('show-close');
+    await page.keyboard.press('Shift+Tab');
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('show-requests');
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator(':focus')).toHaveClass(/soundboard-btn/);
+    await page.keyboard.press('Tab');
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('show-requests');
+    await page.keyboard.press('Tab');
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('show-close');
+    await expectAxeClean(page);
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#show-mode')).toHaveAttribute('inert', '');
+    await expect(page.locator(':focus')).toHaveAttribute('data-action', 'show');
+    await page.getByRole('button', { name: 'Режим ведущего', exact: true }).click();
+
     const playbackButton = page.locator('#show-playpause');
     await expect(playbackButton).toContainText('Пауза');
-    await playbackButton.click();
+    await playbackButton.focus();
+    await page.keyboard.press('Space');
     await expect.poll(() => audio.evaluate((element) => element.paused)).toBe(true);
     await expect(playbackButton).toContainText('Играть');
 
-    await playbackButton.click();
+    await page.keyboard.press('Space');
     await expect.poll(() => audio.evaluate((element) => !element.paused)).toBe(true);
     await expect(playbackButton).toContainText('Пауза');
+
+    await page.keyboard.press('Escape');
+    const miniPlayer = page.locator('#np-open');
+    await expect(miniPlayer).toBeVisible();
+    await miniPlayer.click();
+    const fullPlayer = page.getByRole('dialog', { name: 'Плеер' });
+    await expect(fullPlayer).toBeVisible();
+    await expectAxeClean(page);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('fp-close');
+    await page.keyboard.press('Shift+Tab');
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('fp-next');
+    await page.keyboard.press('Tab');
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe('fp-close');
+    await page.keyboard.press('Escape');
+    await expect(fullPlayer).toBeHidden();
+    await expect(page.locator(':focus')).toHaveAttribute('id', 'np-open');
+});
+
+test('account dialog: exposes labeled inputs, traps keyboard focus, and returns focus on close', async ({ page, context }) => {
+    await installFirebaseStub(context);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Войти в аккаунт' }).click();
+
+    const dialog = page.getByRole('dialog', { name: 'Вход' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('textbox', { name: 'Почта' })).toBeVisible();
+    await expect(dialog.getByLabel('Пароль')).toBeVisible();
+    await expectAxeClean(page);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+        .toBe('Закрыть');
+
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+        .toBe('Закрыть');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.locator(':focus')).toHaveAttribute('id', 'account-btn');
 });
 
 test('guest order: submits a song and organizer accepts it into the event block', async ({ page, context }) => {
@@ -180,12 +252,14 @@ test('guest order: submits a song and organizer accepts it into the event block'
     await guestPage.setViewportSize({ width: 390, height: 844 });
     await guestPage.goto('/?guest=e2e-event');
     await expect(guestPage.getByRole('heading', { name: 'E2E мероприятие' })).toBeVisible();
+    await expectAxeClean(guestPage);
 
     const guestSearch = guestPage.locator('.guest-search');
     await guestSearch.getByPlaceholder('Найдите песню или исполнителя').fill('Песня для проверки');
     await guestSearch.getByRole('button', { name: 'Найти' }).click();
     const result = guestPage.locator('.guest-result').filter({ hasText: 'Песня для проверки' });
     await expect(result).toBeVisible();
+    await expectAxeClean(guestPage);
     await result.getByRole('button', { name: 'Заказать' }).click();
     await expect(guestPage.locator('.guest-status')).toContainText('Заказ «Песня для проверки» отправлен');
 

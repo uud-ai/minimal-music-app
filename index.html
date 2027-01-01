@@ -140,7 +140,7 @@
 
         <!-- Режим ведущего. Закрытый оверлей не скрыт через display:none, а сдвинут за
              край экрана: внутри живёт YouTube-плеер, и он должен продолжать играть -->
-        <div id="show-mode" inert>
+        <div id="show-mode" role="dialog" aria-modal="true" aria-labelledby="show-event-title" inert>
             <div class="show-top">
                 <div class="show-heading">
                     <strong id="show-event-title"></strong>

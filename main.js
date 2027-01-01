@@ -1958,6 +1958,10 @@ function playMusic(track, { crossfade = true } = {}) {
 
     npTitle.textContent = name || '—';
     npArtist.textContent = artist || '';
+    npOpen.setAttribute(
+        'aria-label',
+        `Открыть плеер на весь экран: ${name || 'Без названия'}${artist ? ` — ${artist}` : ''}`
+    );
     fillCover(npCover, track);
     nowPlayingTrack = track;
     syncDesktopPlayer();
@@ -2038,6 +2042,40 @@ function isFullPlayerOpen() {
     return !fullPlayer.classList.contains('hidden');
 }
 
+function dialogFocusableElements(dialog) {
+    return [...dialog.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
+    )].filter((element) =>
+        !element.closest('.hidden, [inert]') &&
+        element.getAttribute('aria-hidden') !== 'true' &&
+        element.getClientRects().length > 0);
+}
+
+function trapDialogKeyboard(event, dialog, close) {
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+    }
+    if (event.key !== 'Tab') return;
+
+    const items = dialogFocusableElements(dialog);
+    if (items.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+    }
+}
+
 function openFullPlayer() {
     if (isFullPlayerOpen()) return;
     renderFullPlayer();
@@ -2068,6 +2106,8 @@ function popOverlayState(name) {
 
 npOpen.addEventListener('click', openFullPlayer);
 document.getElementById('fp-close').addEventListener('click', () => closeFullPlayer());
+fullPlayer.addEventListener('keydown', (event) =>
+    trapDialogKeyboard(event, fullPlayer, () => closeFullPlayer()));
 window.addEventListener('popstate', () => {
     // Закрываем верхний: большой плеер может быть открыт поверх только без пульта
     if (isFullPlayerOpen()) closeFullPlayer(true);
@@ -2586,10 +2626,20 @@ function renderEventDetail() {
 
     const header = el('div', { class: 'event-header' },
         el('button', { class: 'link-btn', dataset: { action: 'back' } }, ico('arrowLeft'), 'Все мероприятия'),
-        el('input', { class: 'event-title-input', value: ev.title, dataset: { field: 'title' } }),
+        el('input', {
+            class: 'event-title-input',
+            value: ev.title,
+            dataset: { field: 'title' },
+            'aria-label': 'Название мероприятия'
+        }),
         el('div', { class: 'event-meta' },
             el('span', { class: 'event-type' }, ico(info.icon), info.label),
-            el('input', { type: 'date', value: ev.date || '', dataset: { field: 'date' } })),
+            el('input', {
+                type: 'date',
+                value: ev.date || '',
+                dataset: { field: 'date' },
+                'aria-label': 'Дата мероприятия'
+            })),
         el('div', { class: 'event-actions' },
             el('button', { class: 'primary-btn', dataset: { action: 'show' } }, ico('stage'), 'Режим ведущего'),
             el('button', { class: 'ghost-btn', dataset: { action: 'rehearsal' } }, ico('play'), 'Репетиция'),
@@ -2994,6 +3044,8 @@ function playBlock(blockIndex, trackIndex = 0, startAt = 0) {
 // большая кнопка «Следующий блок» и весь сценарий. Экран не гаснет (Wake Lock).
 const showMode = document.getElementById('show-mode');
 const showEventTitle = document.getElementById('show-event-title');
+const showClose = document.getElementById('show-close');
+let showModeReturnFocus = null;
 const showClock = document.getElementById('show-clock');
 const showBlockTitle = document.getElementById('show-block-title');
 const showTrackTitle = document.getElementById('show-track-title');
@@ -3010,7 +3062,10 @@ let wakeLock = null;
 
 function openShowMode() {
     if (!currentEvent) return;
-    if (!showMode.classList.contains('open')) pushOverlayState('show-mode');
+    if (!showMode.classList.contains('open')) {
+        showModeReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        pushOverlayState('show-mode');
+    }
     showEventTitle.textContent = currentEvent.title;
     showMode.classList.add('open');
     showMode.removeAttribute('inert');
@@ -3023,6 +3078,7 @@ function openShowMode() {
     renderShowBlocks();
     updateRehearsalState();
     updateShowPlayPause();
+    showClose.focus({ preventScroll: true });
 }
 
 function closeShowMode(fromHistory = false) {
@@ -3035,6 +3091,13 @@ function closeShowMode(fromHistory = false) {
     clearInterval(clockTimer);
     syncWakeLock(); // если включено «Не гасить экран», замок остаётся
     if (currentEvent && !eventsView.classList.contains('hidden')) renderEventDetail();
+    const returnTarget = showModeReturnFocus;
+    showModeReturnFocus = null;
+    if (returnTarget?.isConnected && !returnTarget.closest('.hidden, [inert]')) {
+        returnTarget.focus({ preventScroll: true });
+    } else {
+        eventsView.querySelector('[data-action="show"]')?.focus({ preventScroll: true });
+    }
 }
 
 function updateRehearsalState() {
@@ -3218,6 +3281,8 @@ showBlocks.addEventListener('click', (e) => {
 });
 
 document.getElementById('show-close').addEventListener('click', () => closeShowMode());
+showMode.addEventListener('keydown', (event) =>
+    trapDialogKeyboard(event, showMode, () => closeShowMode()));
 
 document.getElementById('show-next').addEventListener('click', () => {
     if (!currentEvent || currentEvent.blocks.length === 0) return;
@@ -3250,6 +3315,8 @@ document.getElementById('show-stop').addEventListener('click', () => {
 //   туда всё, что было на этом устройстве без аккаунта.
 const accountBtn = document.getElementById('account-btn');
 const accountSheet = document.getElementById('account-sheet');
+const accountDialog = accountSheet.querySelector('.sheet-card');
+let accountReturnFocus = null;
 let accountUid = null; // чей uid сейчас показан — чтобы перерисовать экраны при смене
 
 const AUTH_ERRORS = {
@@ -3317,8 +3384,10 @@ accountSheet.addEventListener('click', (e) => {
 });
 
 async function openAccountSheet() {
+    accountReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : accountBtn;
     accountSheet.classList.remove('hidden');
     renderAccountSheet(null, 'Загрузка…');
+    accountSheet.querySelector('.sheet-close')?.focus({ preventScroll: true });
     try {
         const fb = await loadFirebase();
         await fb.authReady;
@@ -3332,7 +3401,13 @@ async function openAccountSheet() {
 
 function closeAccountSheet() {
     accountSheet.classList.add('hidden');
+    const returnTarget = accountReturnFocus;
+    accountReturnFocus = null;
+    if (returnTarget?.isConnected) returnTarget.focus({ preventScroll: true });
 }
+
+accountDialog.addEventListener('keydown', (event) =>
+    trapDialogKeyboard(event, accountDialog, closeAccountSheet));
 
 function renderAccountSheet(user, statusText = '') {
     const status = el('p', { class: 'account-status', id: 'account-status' }, statusText);
@@ -3351,8 +3426,22 @@ function renderAccountSheet(user, statusText = '') {
         ];
     } else {
         const form = el('form', { class: 'account-form', id: 'email-form' },
-            el('input', { type: 'email', name: 'email', placeholder: 'Почта', autocomplete: 'email', required: true }),
-            el('input', { type: 'password', name: 'password', placeholder: 'Пароль (от 6 символов)', autocomplete: 'current-password', minLength: 6 }),
+            el('input', {
+                type: 'email',
+                name: 'email',
+                placeholder: 'Почта',
+                autocomplete: 'email',
+                required: true,
+                'aria-label': 'Почта'
+            }),
+            el('input', {
+                type: 'password',
+                name: 'password',
+                placeholder: 'Пароль (от 6 символов)',
+                autocomplete: 'current-password',
+                minLength: 6,
+                'aria-label': 'Пароль'
+            }),
             el('div', { class: 'account-row' },
                 el('button', { type: 'submit', class: 'primary-btn', dataset: { action: 'email-login' } }, 'Войти'),
                 el('button', { type: 'button', class: 'ghost-btn', dataset: { action: 'email-register' } }, 'Создать аккаунт')),
@@ -3368,6 +3457,9 @@ function renderAccountSheet(user, statusText = '') {
         ];
     }
     accountSheet.querySelector('.sheet-card').replaceChildren(close, ...body.filter(Boolean), screenSettingNode());
+    if (!accountSheet.classList.contains('hidden') && !accountDialog.contains(document.activeElement)) {
+        accountDialog.querySelector('.sheet-close')?.focus({ preventScroll: true });
+    }
 }
 
 // Настройка «Не гасить экран» — внизу листа аккаунта
