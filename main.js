@@ -16,17 +16,6 @@ if ('serviceWorker' in navigator) {
     });
 }
 
-// Прогреваем Firebase в фоне уже после того, как страница отрисовалась —
-// не блокируем первый показ поиска, но к первому лайку SDK, скорее всего, уже готов
-window.addEventListener('load', () => {
-    const warmUp = () => loadFirebase();
-    if ('requestIdleCallback' in window) {
-        requestIdleCallback(warmUp, { timeout: 3000 });
-    } else {
-        setTimeout(warmUp, 2000);
-    }
-});
-
 // --- 2. КОНФИГУРАЦИЯ FIREBASE И YOUTUBE ---
 const firebaseConfig = {
     apiKey: "AIzaSyDCYcwNHXw0Vv3OJEAPl1qgi03H-Y_qfBU",
@@ -477,32 +466,73 @@ let lastSearchQuery = '';
 let nextPageToken = null;
 
 // Асинхронно загружаем скрипт YouTube IFrame API (гостю, заказывающему песню, плеер не нужен)
-if (!GUEST_EVENT_ID && !BINGO_EVENT_ID) {
-    const tag = document.createElement('script');
-    tag.src = "https://www.youtube.com/iframe_api";
-    const firstScriptTag = document.getElementsByTagName('script')[0];
-    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
-}
+let youtubePlayerPromise = null;
+let youtubeRequestId = 0;
 
-// Эта функция автоматически вызовется, когда скрипт YouTube загрузится
-window.onYouTubeIframeAPIReady = function() {
-    ytPlayer = new YT.Player('yt-player', {
-        // Плеер живёт в окне видео режима ведущего (вне его оно сдвинуто за край
-        // экрана) и растягивается на всё окно — см. #show-video в styles.css
-        height: '100%',
-        width: '100%',
-        videoId: '',
-        playerVars: {
-            'autoplay': 0,
-            'controls': 0,
-            'playsinline': 1 // Важно для работы на смартфонах
-        },
-        events: {
-            'onStateChange': onPlayerStateChange,
-            'onError': onPlayerError
+function ensureYouTubePlayer() {
+    if (ytPlayer?.loadVideoById) return Promise.resolve(ytPlayer);
+    if (youtubePlayerPromise) return youtubePlayerPromise;
+    if (GUEST_EVENT_ID || BINGO_EVENT_ID) {
+        return Promise.reject(new Error('Проигрыватель YouTube недоступен на гостевой странице.'));
+    }
+
+    youtubePlayerPromise = new Promise((resolve, reject) => {
+        let settled = false;
+        let playerCreated = false;
+        let timeout;
+        const finish = (error, player) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            if (error) reject(error);
+            else resolve(player);
+        };
+        const createPlayer = () => {
+            if (playerCreated || !window.YT?.Player) return;
+            playerCreated = true;
+            try {
+                ytPlayer = new YT.Player('yt-player', {
+                    // Создаём iframe только после первого запуска видео.
+                    height: '100%',
+                    width: '100%',
+                    videoId: '',
+                    playerVars: {
+                        autoplay: 0,
+                        controls: 0,
+                        playsinline: 1
+                    },
+                    events: {
+                        onReady: event => finish(null, event.target),
+                        onStateChange: onPlayerStateChange,
+                        onError: onPlayerError
+                    }
+                });
+            } catch (error) {
+                finish(error);
+            }
+        };
+
+        timeout = setTimeout(() => finish(new Error('YouTube не ответил. Проверьте подключение к интернету.')), 15000);
+        window.onYouTubeIframeAPIReady = createPlayer;
+        if (window.YT?.Player) {
+            createPlayer();
+            return;
         }
+        if (document.querySelector('script[data-youtube-iframe-api]')) return;
+
+        const tag = document.createElement('script');
+        tag.dataset.youtubeIframeApi = 'true';
+        tag.async = true;
+        tag.src = 'https://www.youtube.com/iframe_api';
+        tag.onerror = () => finish(new Error('Не удалось загрузить YouTube. Проверьте подключение к интернету.'));
+        document.head.append(tag);
+    }).catch(error => {
+        youtubePlayerPromise = null;
+        throw error;
     });
-};
+
+    return youtubePlayerPromise;
+}
 
 function onPlayerStateChange(event) {
     if (isFileSource()) return; // сейчас играет свой файл — события YouTube не наши
@@ -1853,6 +1883,7 @@ function updateNowPlayingLikeButton(track, isLibrary) {
 
 function playMusic(track, { crossfade = true } = {}) {
     const { audio, name, artist_name: artist } = track;
+    const youtubeRequest = ++youtubeRequestId;
 
     if (track.source === 'file') {
         if (crossfade && isFileSource() && playerIsPlaying()) {
@@ -1874,25 +1905,24 @@ function playMusic(track, { crossfade = true } = {}) {
             spareFilePlayer.load();
             filePlayer.volume = effectiveVolume(masterVolume, ducked) / 100;
         }
-        if (!ytPlayer || !ytPlayer.loadVideoById) {
-            // Без сети скрипт YouTube не загрузится вовсе — пропускаем трек, как недоступный
-            console.warn("Плеер YouTube еще не загрузился.");
-            currentSource = 'youtube';
-            filePlayer.pause();
-            renderShowNow('YouTube без интернета недоступен');
-            onPlaybackError();
-            return;
-        }
         currentSource = 'youtube';
         filePlayer.pause();
-        // Запускаем приглушённым: браузеры блокируют автовоспроизведение со звуком,
-        // если клик пришёл не напрямую в iframe плеера, а приглушённое всегда разрешено.
-        // Звук возвращаем в onPlayerStateChange, как только видео реально заиграло.
-        ytPlayer.mute();
-        ytPlayer.setVolume(effectiveVolume(masterVolume, ducked));
         const startSeconds = Math.max(0, Number(track.cueIn) || 0);
         const endSeconds = Number(track.cueOut) > startSeconds ? Number(track.cueOut) : undefined;
-        ytPlayer.loadVideoById({ videoId: audio, startSeconds, ...(endSeconds ? { endSeconds } : {}) });
+        ensureYouTubePlayer().then(player => {
+            // Если за время загрузки API ведущий выбрал другой трек, старый запрос
+            // не должен перехватить управление плеером.
+            if (youtubeRequest !== youtubeRequestId || nowPlayingTrack?.audio !== audio) return;
+            // Приглушённый запуск разрешён браузерами; звук вернём по PLAYING.
+            player.mute();
+            player.setVolume(effectiveVolume(masterVolume, ducked));
+            player.loadVideoById({ videoId: audio, startSeconds, ...(endSeconds ? { endSeconds } : {}) });
+        }).catch(error => {
+            if (youtubeRequest !== youtubeRequestId || nowPlayingTrack?.audio !== audio) return;
+            console.warn('Не удалось запустить YouTube:', error);
+            renderShowNow('YouTube без интернета недоступен');
+            onPlaybackError();
+        });
     }
 
     npTitle.textContent = name || '—';
@@ -3129,13 +3159,6 @@ function afterAuthChange(user, force = false) {
     if (navEvents.classList.contains('active')) loadEvents();
 }
 
-// Подписываемся и сразу показываем текущего — первое событие входа могло пройти до подписки
-loadFirebase().then(async (fb) => {
-    fb.onAuthChange(afterAuthChange);
-    await fb.authReady;
-    afterAuthChange(fb.getCurrentUser());
-}).catch(() => {});
-
 accountBtn.addEventListener('click', openAccountSheet);
 accountSheet.addEventListener('click', (e) => {
     if (e.target === accountSheet) closeAccountSheet(); // клик мимо карточки
@@ -3147,7 +3170,9 @@ async function openAccountSheet() {
     try {
         const fb = await loadFirebase();
         await fb.authReady;
-        renderAccountSheet(fb.getCurrentUser());
+        const user = fb.getCurrentUser();
+        afterAuthChange(user);
+        renderAccountSheet(user);
     } catch (error) {
         renderAccountSheet(null, 'Нет связи с сервером входа');
     }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'minimal-events-shell-v10';
+const CACHE_NAME = 'minimal-events-shell-v11';
 
 // Свои аудиофайлы, скачанные кнопкой «Скачать для офлайна» в мероприятии.
 // Кладёт их туда сама страница (main.js), воркер только отдаёт. Имя без версии:
