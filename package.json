@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "check:build-budget": "node scripts/check-build-budget.js"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

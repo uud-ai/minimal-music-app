@@ -172,10 +172,13 @@ npm run build     # прод-сборка в dist/
 npm run preview   # локальный просмотр сборки
 npm test          # автоматические тесты
 npm run test:e2e  # E2E, адаптивность, офлайн и axe accessibility
+npm run check:build-budget # лимиты размера production-ресурсов после сборки
 ```
 
 Для первого локального запуска E2E установите браузер Playwright: `npx playwright install chromium`.
-GitHub Actions устанавливает Chromium и запускает E2E вместе с модульными тестами и сборкой.
+GitHub Actions устанавливает Chromium и запускает E2E вместе с модульными тестами,
+аудитом зависимостей, сборкой и проверкой лимитов: JavaScript 180 KiB, CSS 75 KiB,
+HTML 30 KiB. Замеры публикуются в сводке запуска CI; аналитика пользователей не собирается.
 
 ### Возможности версии 2.0
 
