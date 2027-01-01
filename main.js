@@ -148,6 +148,12 @@ const fpCurrent = document.getElementById('fp-current');
 const fpDuration = document.getElementById('fp-duration');
 const fpPlayPause = document.getElementById('fp-playpause');
 const fpLike = document.getElementById('fp-like');
+const desktopTrackTitle = document.getElementById('desktop-track-title');
+const desktopTrackArtist = document.getElementById('desktop-track-artist');
+const desktopPlayPause = document.getElementById('desktop-playpause');
+const desktopSeek = document.getElementById('desktop-seek');
+const desktopCurrent = document.getElementById('desktop-current-time');
+const desktopDuration = document.getElementById('desktop-duration');
 let nowPlayingTrack = null; // трек, который сейчас в плеере (для большого экрана)
 
 // --- 2.2 ИКОНКИ ---
@@ -229,7 +235,7 @@ function setLikeState(btn, state) {
 }
 
 function setPlayPauseIcon(playing) {
-    for (const btn of [npPlayPause, fpPlayPause]) {
+    for (const btn of [npPlayPause, fpPlayPause, desktopPlayPause]) {
         btn.innerHTML = playing ? ICONS.pause : ICONS.play;
         btn.setAttribute('aria-label', playing ? 'Пауза' : 'Играть');
     }
@@ -830,7 +836,7 @@ function formatTime(seconds) {
 
 // Позиция ползунка и закрашенная (латунная) часть дорожки до него
 function setSeek(percent) {
-    for (const seek of [npSeek, fpSeek]) {
+    for (const seek of [npSeek, fpSeek, desktopSeek]) {
         seek.value = percent;
         seek.style.setProperty('--p', `${Number(percent) || 0}%`);
     }
@@ -838,8 +844,28 @@ function setSeek(percent) {
 
 function setTimes(current, duration = null) {
     npCurrent.textContent = fpCurrent.textContent = formatTime(current);
+    desktopCurrent.textContent = formatTime(current);
     if (duration !== null) npDuration.textContent = fpDuration.textContent = formatTime(duration);
+    if (duration !== null) desktopDuration.textContent = formatTime(duration);
 }
+
+function syncDesktopPlayer() {
+    if (!desktopTrackTitle) return;
+    if (!nowPlayingTrack) {
+        desktopTrackTitle.textContent = 'Пока ничего не играет';
+        desktopTrackArtist.textContent = '';
+        desktopPlayPause.disabled = true;
+        desktopSeek.disabled = true;
+        setPlayPauseIcon(false);
+        return;
+    }
+    desktopTrackTitle.textContent = nowPlayingTrack.name || 'Без названия';
+    desktopTrackArtist.textContent = nowPlayingTrack.artist_name || (nowPlayingTrack.source === 'file' ? 'Локальный аудиофайл' : 'YouTube');
+    desktopPlayPause.disabled = false;
+    desktopSeek.disabled = false;
+    setPlayPauseIcon(playerIsPlaying());
+}
+syncDesktopPlayer();
 
 function startProgressLoop() {
     stopProgressLoop();
@@ -901,7 +927,7 @@ npLike.addEventListener('click', async () => {
     }
 });
 
-for (const seek of [npSeek, fpSeek]) {
+for (const seek of [npSeek, fpSeek, desktopSeek]) {
     seek.addEventListener('input', () => {
         isSeeking = true;
         setSeek(seek.value);
@@ -1929,6 +1955,7 @@ function playMusic(track, { crossfade = true } = {}) {
     npArtist.textContent = artist || '';
     fillCover(npCover, track);
     nowPlayingTrack = track;
+    syncDesktopPlayer();
     if (isFullPlayerOpen()) renderFullPlayer();
     rememberTrack(track);
     setSeek(0);
@@ -2931,13 +2958,18 @@ function setRehearsalMode(enabled) {
 
 function renderSoundboard() {
     const heading = el('h3', {}, 'Звуковые эффекты · клавиши 1–8');
-    document.getElementById('show-soundboard').replaceChildren(heading,
-        ...SOUNDBOARD_ITEMS.map(([name, label]) => {
-            const button = el('button', { type: 'button', class: 'soundboard-btn', dataset: { sound: name } }, label);
-            button.addEventListener('click', () => soundboard.play(name));
-            return button;
-        })
-    );
+    const makeButtons = () => SOUNDBOARD_ITEMS.map(([name, label], index) => {
+        const button = el('button', {
+            type: 'button',
+            class: 'soundboard-btn',
+            dataset: { sound: name },
+            'aria-label': `${label}, клавиша ${index + 1}`
+        }, label);
+        button.addEventListener('click', () => soundboard.play(name));
+        return button;
+    });
+    document.getElementById('show-soundboard').replaceChildren(heading, ...makeButtons());
+    document.getElementById('desktop-soundboard').replaceChildren(...makeButtons());
 }
 renderSoundboard();
 attachHostHotkeys(document, {
@@ -2961,6 +2993,23 @@ showDuck.addEventListener('click', () => {
 });
 showRehearsal.addEventListener('click', () => {
     setRehearsalMode(!rehearsalMode);
+});
+
+document.getElementById('desktop-playpause').addEventListener('click', () => npPlayPause.click());
+document.getElementById('desktop-stage').addEventListener('click', () => {
+    if (!currentEvent) {
+        navEvents.click();
+        return;
+    }
+    openShowMode();
+});
+document.getElementById('desktop-requests').addEventListener('click', () => {
+    if (!currentEvent) {
+        navEvents.click();
+        return;
+    }
+    openShowMode();
+    document.getElementById('show-requests').click();
 });
 
 function updateClock() {

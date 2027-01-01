@@ -53,6 +53,32 @@
             <section id="events-view" class="hidden"></section>
         </main>
 
+        <aside id="desktop-panel" aria-label="Быстрые действия ведущего">
+            <section class="desktop-panel-section desktop-now-playing">
+                <p class="desktop-eyebrow">СЕЙЧАС ИГРАЕТ</p>
+                <strong id="desktop-track-title">Пока ничего не играет</strong>
+                <span id="desktop-track-artist"></span>
+                <div class="desktop-player-controls">
+                    <span id="desktop-current-time">0:00</span>
+                    <input type="range" id="desktop-seek" min="0" max="100" value="0" step="0.1" aria-label="Перемотка">
+                    <span id="desktop-duration">0:00</span>
+                    <button id="desktop-playpause" type="button" aria-label="Играть"></button>
+                </div>
+            </section>
+            <section class="desktop-panel-section">
+                <div class="desktop-section-heading">
+                    <h2>Звуковые сигналы</h2>
+                    <span>1–8</span>
+                </div>
+                <div id="desktop-soundboard" class="desktop-soundboard"></div>
+            </section>
+            <section class="desktop-panel-section desktop-panel-actions">
+                <h2>Пульт ведущего</h2>
+                <button id="desktop-stage" class="primary-btn" type="button">Открыть пульт</button>
+                <button id="desktop-requests" class="ghost-btn" type="button">Заказы гостей</button>
+            </section>
+        </aside>
+
         <div id="audio-wrapper" class="hidden">
             <div id="now-playing">
                 <div class="np-top">
