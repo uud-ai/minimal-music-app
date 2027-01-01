@@ -1,5 +1,11 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import {
+    installFirebaseStub,
+    mockYoutubeSearch,
+    readEventDatabase,
+    seedEventDatabase
+} from './firebase-stub.js';
 
 const layouts = [
     { name: 'phone', width: 390, height: 844, nav: 'fixed', panel: 'none' },
@@ -71,4 +77,86 @@ test('offline: cached app shell opens after network is disconnected', async ({ p
     await expect(page).toHaveTitle('Minimal Events');
     await expect(page.getByRole('heading', { name: 'Minimal Events' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Мероприятия' })).toBeVisible();
+});
+
+test('phone rotation: navigation reflows from bottom bar to tablet sidebar without overflow', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await expect.poll(() => page.locator('.bottom-nav').evaluate((nav) => getComputedStyle(nav).position))
+        .toBe('fixed');
+
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect.poll(() => page.locator('.bottom-nav').evaluate((nav) => getComputedStyle(nav).position))
+        .toBe('sticky');
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth))
+        .toBe(true);
+});
+
+test('organizer: opens an event, starts its block, and pauses/resumes playback', async ({ page, context }) => {
+    await installFirebaseStub(context);
+    await seedEventDatabase(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+
+    await page.getByRole('button', { name: 'Мероприятия' }).click();
+    const eventCard = page.locator('.event-card').filter({ hasText: 'E2E мероприятие' });
+    await expect(eventCard).toBeVisible();
+    await eventCard.click();
+    await expect(page.locator('.event-title-input')).toHaveValue('E2E мероприятие');
+
+    await page.getByRole('button', { name: 'Запустить «Проверочный блок»' }).click();
+    const audio = page.locator('#file-player');
+    await expect.poll(() => audio.evaluate((element) => !element.paused)).toBe(true);
+
+    await page.getByRole('button', { name: 'Режим ведущего', exact: true }).click();
+    const playbackButton = page.locator('#show-playpause');
+    await expect(playbackButton).toContainText('Пауза');
+    await playbackButton.click();
+    await expect.poll(() => audio.evaluate((element) => element.paused)).toBe(true);
+    await expect(playbackButton).toContainText('Играть');
+
+    await playbackButton.click();
+    await expect.poll(() => audio.evaluate((element) => !element.paused)).toBe(true);
+    await expect(playbackButton).toContainText('Пауза');
+});
+
+test('guest order: submits a song and organizer accepts it into the event block', async ({ page, context }) => {
+    await installFirebaseStub(context);
+    await mockYoutubeSearch(context);
+    await seedEventDatabase(page);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Мероприятия' }).click();
+    await page.locator('.event-card').filter({ hasText: 'E2E мероприятие' }).click();
+
+    const guestPage = await context.newPage();
+    await guestPage.addInitScript(() => localStorage.setItem('keep-screen-awake', 'off'));
+    await guestPage.setViewportSize({ width: 390, height: 844 });
+    await guestPage.goto('/?guest=e2e-event');
+    await expect(guestPage.getByRole('heading', { name: 'E2E мероприятие' })).toBeVisible();
+
+    const guestSearch = guestPage.locator('.guest-search');
+    await guestSearch.getByPlaceholder('Найдите песню или исполнителя').fill('Песня для проверки');
+    await guestSearch.getByRole('button', { name: 'Найти' }).click();
+    const result = guestPage.locator('.guest-result').filter({ hasText: 'Песня для проверки' });
+    await expect(result).toBeVisible();
+    await result.getByRole('button', { name: 'Заказать' }).click();
+    await expect(guestPage.locator('.guest-status')).toContainText('Заказ «Песня для проверки» отправлен');
+
+    const ownerRequests = page.locator('.requests-panel');
+    await expect(ownerRequests).toContainText('Песня для проверки');
+    await ownerRequests.getByRole('button', { name: 'Принять' }).click();
+
+    await expect.poll(async () => {
+        const database = await readEventDatabase(page);
+        const request = Object.values(database.requests || {}).find((item) => item.name === 'Песня для проверки');
+        return request?.status;
+    }).toBe('accepted');
+    await expect.poll(async () => {
+        const database = await readEventDatabase(page);
+        return database.events['e2e-event'].blocks[0].tracks.some((track) => track.audio === 'e2e-request-video');
+    }).toBe(true);
+    await expect(guestPage.locator('.guest-mine')).toContainText('принят');
+
+    await guestPage.close();
 });
