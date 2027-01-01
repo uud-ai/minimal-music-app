@@ -1,10 +1,17 @@
 const FIREBASE_VERSION_URL = 'https://www.gstatic.com/firebasejs/10.8.0/';
 const FIRESTORE_KEY = 'minimal-events:e2e-firestore';
 const TEST_EVENT_ID = 'e2e-event';
+const OFFLINE_FILE_URL = 'https://minimal-music-files.uudnik.workers.dev/files/e2e-offline-track';
 const SILENT_TRACK_URL = makeSilentWaveUrl();
 
-export async function installFirebaseStub(context) {
+export async function installFirebaseStub(context, { enabled = true } = {}) {
+    let active = enabled;
     await context.route(`${FIREBASE_VERSION_URL}**`, async (route) => {
+        if (!active) {
+            await route.abort('internetdisconnected');
+            return;
+        }
+
         const url = route.request().url();
         const body = url.endsWith('/firebase-app.js')
             ? appModule
@@ -26,6 +33,8 @@ export async function installFirebaseStub(context) {
             body
         });
     });
+
+    return { setEnabled(value) { active = Boolean(value); } };
 }
 
 export async function seedEventDatabase(page, { pendingRequest = false } = {}) {
@@ -80,6 +89,54 @@ export async function seedEventDatabase(page, { pendingRequest = false } = {}) {
     await page.addInitScript(({ key, value }) => {
         localStorage.setItem(key, JSON.stringify(value));
     }, { key: FIRESTORE_KEY, value: database });
+}
+
+export async function seedOfflineEventCache(page) {
+    const event = {
+        id: TEST_EVENT_ID,
+        uid: 'e2e-user',
+        title: 'E2E мероприятие',
+        type: 'other',
+        date: '2027-01-01',
+        emergencyTracks: [],
+        blocks: [{
+            id: 'e2e-block',
+            title: 'Проверочный блок',
+            time: '',
+            loop: true,
+            game: '',
+            tracks: [
+                {
+                    id: 'e2e-track',
+                    source: 'file',
+                    audio: OFFLINE_FILE_URL,
+                    name: 'Локальный аудиофайл',
+                    artist_name: 'Тестовый артист'
+                },
+                {
+                    id: 'youtube-track',
+                    source: 'youtube',
+                    audio: 'youtube-video-id',
+                    name: 'Трек только в сети',
+                    artist_name: 'Тестовый артист'
+                }
+            ]
+        }]
+    };
+    await page.addInitScript((value) => {
+        localStorage.setItem('offline-events', JSON.stringify(value));
+    }, { [TEST_EVENT_ID]: event });
+}
+
+export async function cacheOfflineAudio(page) {
+    await page.evaluate(async ({ url, waveUrl }) => {
+        const response = await fetch(waveUrl);
+        const audio = await response.blob();
+        const cache = await caches.open('music-files');
+        await cache.put(url, new Response(audio, {
+            headers: { 'content-type': 'audio/wav' }
+        }));
+    }, { url: OFFLINE_FILE_URL, waveUrl: SILENT_TRACK_URL });
 }
 
 export async function readEventDatabase(page) {

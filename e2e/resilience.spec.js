@@ -1,10 +1,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import {
+    cacheOfflineAudio,
     installFirebaseStub,
     mockYoutubeSearch,
     readEventDatabase,
-    seedEventDatabase
+    seedEventDatabase,
+    seedOfflineEventCache
 } from './firebase-stub.js';
 
 const layouts = [
@@ -77,6 +79,50 @@ test('offline: cached app shell opens after network is disconnected', async ({ p
     await expect(page).toHaveTitle('Minimal Events');
     await expect(page.getByRole('heading', { name: 'Minimal Events' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Мероприятия' })).toBeVisible();
+});
+
+test('offline event: shows local readiness and syncs edits after reconnect', async ({ page, context }) => {
+    const firebase = await installFirebaseStub(context, { enabled: false });
+    await seedEventDatabase(page);
+    await seedOfflineEventCache(page);
+    await page.goto('/');
+
+    await page.evaluate(async () => {
+        await navigator.serviceWorker.ready;
+    });
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    await cacheOfflineAudio(page);
+
+    await context.setOffline(true);
+    await expect(page.locator('#connection-status')).toContainText('Нет интернета');
+    await page.getByRole('button', { name: 'Мероприятия' }).click();
+    const eventCard = page.locator('.event-card').filter({ hasText: 'E2E мероприятие' });
+    await expect(eventCard).toBeVisible();
+    await eventCard.click();
+
+    await expect(page.locator('.offline-note')).toContainText('изменения не сохранятся');
+    await expect(page.locator('.readiness-checks')).toContainText('Аудиофайлы: 1 из 1');
+    await expect(page.locator('.readiness-checks')).toContainText('1 треков требуют интернет');
+    await page.getByRole('button', { name: 'Запустить «Проверочный блок»' }).click();
+    await expect.poll(() => page.locator('#file-player').evaluate((audio) => !audio.paused)).toBe(true);
+
+    await page.locator('.event-title-input').fill('Изменено без сети');
+    await page.locator('.event-title-input').press('Tab');
+    await expect.poll(() => page.evaluate(() =>
+        JSON.parse(localStorage.getItem('offline-events'))['e2e-event']?.title))
+        .toBe('Изменено без сети');
+
+    firebase.setEnabled(true);
+    await context.setOffline(false);
+    const connectionStatus = page.locator('#connection-status');
+    await expect(connectionStatus).toContainText('Подключение восстановлено');
+    await connectionStatus.getByRole('button', { name: 'Синхронизировать' }).click();
+
+    await expect(page.locator('.offline-note')).toHaveCount(0);
+    await expect(connectionStatus).toContainText('Изменения мероприятия синхронизированы');
+    await expect.poll(async () => (await readEventDatabase(page)).events['e2e-event'].title)
+        .toBe('Изменено без сети');
 });
 
 test('phone rotation: navigation reflows from bottom bar to tablet sidebar without overflow', async ({ page }) => {

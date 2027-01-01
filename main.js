@@ -33,7 +33,7 @@ const firebaseConfig = {
 let firebasePromise = null;
 function loadFirebase() {
     if (!firebasePromise) {
-        firebasePromise = (async () => {
+        const pending = (async () => {
             const [
                 { initializeApp },
                 { getFirestore, collection, addDoc, getDocs, query, where, deleteDoc, doc, updateDoc, setDoc, getDoc, onSnapshot },
@@ -94,6 +94,11 @@ function loadFirebase() {
                 }
             };
         })();
+        // A temporary network error must not poison all future connection retries.
+        firebasePromise = pending.catch((error) => {
+            firebasePromise = null;
+            throw error;
+        });
     }
     return firebasePromise;
 }
@@ -2157,6 +2162,71 @@ function el(tag, props = {}, ...children) {
 }
 
 let eventsOffline = false; // список показан из скачанных копий, сети нет
+const connectionStatus = document.getElementById('connection-status');
+const connectionStatusMessage = document.getElementById('connection-status-message');
+const connectionStatusAction = document.getElementById('connection-status-action');
+let connectionStatusTimer = null;
+
+function showConnectionStatus(state, message, actionLabel = '') {
+    clearTimeout(connectionStatusTimer);
+    connectionStatus.dataset.state = state;
+    connectionStatusMessage.textContent = message;
+    connectionStatusAction.textContent = actionLabel;
+    connectionStatusAction.classList.toggle('hidden', !actionLabel);
+    connectionStatus.classList.remove('hidden');
+}
+
+function hideConnectionStatus() {
+    clearTimeout(connectionStatusTimer);
+    connectionStatus.classList.add('hidden');
+}
+
+function preserveCurrentEventOffline() {
+    if (!currentEvent) return;
+    eventsOffline = true;
+    pushAutoBackup(localStorage, currentEvent.uid || 'offline', currentEvent);
+    storeOfflineEvent(currentEvent);
+}
+
+window.addEventListener('offline', () => {
+    preserveCurrentEventOffline();
+    showConnectionStatus(
+        'offline',
+        'Нет интернета. Доступны сохранённые сценарии и локальные файлы; YouTube и заказы гостей требуют сеть.'
+    );
+});
+
+window.addEventListener('online', () => {
+    if (eventsOffline) {
+        showConnectionStatus(
+            'reconnected',
+            'Подключение восстановлено. Локальная копия сохранена на устройстве.',
+            currentEvent ? 'Синхронизировать' : 'Обновить мероприятия'
+        );
+        return;
+    }
+
+    showConnectionStatus('online', 'Подключение восстановлено.');
+    connectionStatusTimer = setTimeout(hideConnectionStatus, 5000);
+});
+
+connectionStatusAction.addEventListener('click', async () => {
+    if (!navigator.onLine) return;
+    if (currentEvent && eventsOffline) {
+        await saveEvent({ retryRemote: true });
+    } else if (navEvents.classList.contains('active')) {
+        await loadEvents();
+    } else {
+        hideConnectionStatus();
+    }
+});
+
+if (!navigator.onLine) {
+    showConnectionStatus(
+        'offline',
+        'Нет интернета. Доступны сохранённые сценарии и локальные файлы; YouTube и заказы гостей требуют сеть.'
+    );
+}
 
 async function loadEvents() {
     currentEvent = null;
@@ -2178,12 +2248,18 @@ async function loadEvents() {
         })(), 8000);
         events = loaded;
         eventsOffline = false;
+        if (navigator.onLine) hideConnectionStatus();
         // Скачанные копии держим свежими — вдруг сценарий меняли на другой вкладке
         for (const ev of events) if (getOfflineEvents()[ev.id]) storeOfflineEvent(ev);
     } catch (error) {
         console.warn("Мероприятия из сети недоступны, показываем скачанные:", error);
         events = Object.values(getOfflineEvents());
         eventsOffline = true;
+        showConnectionStatus(
+            'offline',
+            'Не удалось связаться с сервером. Показаны сохранённые на этом устройстве мероприятия.',
+            navigator.onLine ? 'Повторить' : ''
+        );
         if (events.length === 0) {
             eventsView.replaceChildren(el('p', { class: 'status' }, 'Нет сети, а скачанных мероприятий нет.'));
             return;
@@ -2384,23 +2460,50 @@ function openEvent(ev) {
 }
 
 // Сохраняем мероприятие целиком — блоков немного, а так проще не разъехаться
-async function saveEvent() {
+async function saveEvent({ retryRemote = false } = {}) {
     if (!currentEvent) return;
-    if (eventsOffline) {
+    if (eventsOffline && (!navigator.onLine || !retryRemote)) {
         currentEvent._autoBackupCount = pushAutoBackup(localStorage, currentEvent.uid || 'offline', currentEvent);
         storeOfflineEvent(currentEvent);
         return;
     }
+    if (!navigator.onLine) {
+        preserveCurrentEventOffline();
+        showConnectionStatus(
+            'offline',
+            'Нет интернета. Изменения сохранены на устройстве; синхронизируйте их после подключения.'
+        );
+        return;
+    }
+
+    const wasOffline = eventsOffline;
     try {
         const fb = await loadFirebase();
         await fb.authReady;
         currentEvent._autoBackupCount = pushAutoBackup(localStorage, fb.getCurrentUser().uid, currentEvent);
         const { id, title, date, type, blocks, emergencyTracks } = currentEvent;
         await fb.updateDoc(fb.doc(fb.db, "events", id), { title, date, type, blocks, emergencyTracks });
+        eventsOffline = false;
         if (getOfflineEvents()[id]) storeOfflineEvent(currentEvent);
         syncPublicTitle(currentEvent);
+        if (wasOffline && !eventsView.classList.contains('hidden')) {
+            renderEventDetail();
+        }
+        if (wasOffline) {
+            showConnectionStatus('online', 'Изменения мероприятия синхронизированы.');
+            connectionStatusTimer = setTimeout(hideConnectionStatus, 5000);
+        }
     } catch (error) {
         console.error("Ошибка сохранения мероприятия:", error);
+        if (!navigator.onLine || ['unavailable', 'deadline-exceeded', 'network-request-failed'].includes(error?.code)) {
+            preserveCurrentEventOffline();
+            showConnectionStatus(
+                'offline',
+                'Сервер недоступен. Изменения сохранены на устройстве; повторите синхронизацию позже.',
+                navigator.onLine ? 'Повторить' : ''
+            );
+            return;
+        }
         alert("Не удалось сохранить изменения.");
     }
 }
