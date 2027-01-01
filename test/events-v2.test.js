@@ -23,6 +23,11 @@ test('экспорт и импорт сценария сохраняют тре�
     assert.equal(restored.blocks[0].tracks[0].cueIn, 12);
     assert.equal(restored.blocks[0].tracks[1].fileKey, 'key-1');
     assert.throws(() => parseEventBackup({ schema: 'wrong', version: 1 }), /резервной копией/);
+    assert.throws(() => parseEventBackup(' '.repeat(5 * 1024 * 1024 + 1)), /слишком большая/);
+    assert.throws(() => parseEventBackup({
+        ...backup,
+        event: { ...backup.event, blocks: [{ ...backup.event.blocks[0], tracks: [{ audio: 5 }] }] }
+    }), /некорректные данные треков/);
 });
 
 test('локальные автокопии хранят пять последних и восстанавливают последнюю', () => {

@@ -2653,6 +2653,9 @@ document.getElementById('backup-file').addEventListener('change', async (event) 
     event.target.value = '';
     if (!file) return;
     try {
+        if (file.size > 5 * 1024 * 1024) {
+            throw new TypeError('Резервная копия слишком большая (максимум 5 МБ).');
+        }
         const backup = parseEventBackup(await file.text());
         const fb = await loadFirebase();
         await fb.authReady;

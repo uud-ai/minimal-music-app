@@ -1,6 +1,8 @@
 export const EVENT_BACKUP_SCHEMA = 'minimal-events/event-backup';
 export const EVENT_BACKUP_VERSION = 1;
 const MAX_AUTO_BACKUPS = 5;
+const MAX_BACKUP_TEXT_LENGTH = 5 * 1024 * 1024;
+const MAX_TOTAL_TRACKS = 10_000;
 
 export function makeEventBackup(event, timestamp = Date.now()) {
     if (!event || !event.title || !Array.isArray(event.blocks)) throw new TypeError('Некорректное мероприятие');
@@ -42,16 +44,34 @@ export function makeEventBackup(event, timestamp = Date.now()) {
 }
 
 export function parseEventBackup(input) {
+    if (typeof input === 'string' && input.length > MAX_BACKUP_TEXT_LENGTH) {
+        throw new TypeError('Резервная копия слишком большая (максимум 5 МБ).');
+    }
     const data = typeof input === 'string' ? JSON.parse(input) : input;
     if (!data || data.schema !== EVENT_BACKUP_SCHEMA || data.version !== EVENT_BACKUP_VERSION) {
         throw new TypeError('Файл не является резервной копией Minimal Events.');
     }
     const event = data.event;
-    if (!event || typeof event.title !== 'string' || !Array.isArray(event.blocks)) {
+    if (!event || typeof event.title !== 'string' || !event.title.trim() || event.title.length > 200 ||
+        !Array.isArray(event.blocks)) {
         throw new TypeError('В резервной копии не найдена программа мероприятия.');
     }
-    if (event.blocks.length > 300 || event.blocks.some(block => !block || !Array.isArray(block.tracks) || block.tracks.length > 1000)) {
+    if (event.blocks.length > 300 ||
+        event.blocks.some(block => !block || typeof block.title !== 'string' ||
+            block.title.length > 200 || !Array.isArray(block.tracks) ||
+            block.tracks.length > 1000 || block.tracks.some(track => !track || typeof track !== 'object'))) {
         throw new TypeError('Резервная копия содержит слишком много блоков или треков.');
+    }
+    const tracks = event.blocks.flatMap(block => block.tracks);
+    if (tracks.length > MAX_TOTAL_TRACKS ||
+        tracks.some(track => typeof track.audio !== 'string' || track.audio.length > 4096 ||
+            typeof track.name !== 'string' || track.name.length > 200 ||
+            typeof (track.artist_name || '') !== 'string' || (track.artist_name || '').length > 100)) {
+        throw new TypeError('Резервная копия содержит некорректные данные треков.');
+    }
+    if (event.emergencyTracks !== undefined &&
+        (!Array.isArray(event.emergencyTracks) || event.emergencyTracks.length > 1000)) {
+        throw new TypeError('Резервная копия содержит некорректный аварийный плейлист.');
     }
     return makeEventBackup(event).event;
 }
