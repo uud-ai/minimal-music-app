@@ -161,6 +161,45 @@ export async function mockYoutubeSearch(context) {
         }));
 }
 
+export async function mockYoutubePlayer(context) {
+    await context.route('https://www.youtube.com/iframe_api', (route) =>
+        route.fulfill({
+            status: 200,
+            contentType: 'application/javascript',
+            body: `
+                window.__youtubeLoadCalls = [];
+                window.YT = {
+                    PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+                    Player: function (_element, options) {
+                        this.state = -1;
+                        this.volume = 100;
+                        this.muted = false;
+                        this.loadVideoById = (video) => {
+                            window.__youtubeLoadCalls.push({ video, origin: options.playerVars.origin });
+                            this.state = 1;
+                            options.events.onStateChange({ data: 1, target: this });
+                        };
+                        this.getPlayerState = () => this.state;
+                        this.getCurrentTime = () => 1;
+                        this.getDuration = () => 180;
+                        this.isMuted = () => this.muted;
+                        this.mute = () => { this.muted = true; };
+                        this.unMute = () => { this.muted = false; };
+                        this.setVolume = (volume) => { this.volume = volume; };
+                        this.getVolume = () => this.volume;
+                        this.pauseVideo = () => { this.state = 2; };
+                        this.playVideo = () => { this.state = 1; };
+                        this.stopVideo = () => { this.state = 0; };
+                        this.seekTo = () => {};
+                        this.getIframe = () => document.querySelector('#yt-player iframe');
+                        queueMicrotask(() => options.events.onReady({ target: this }));
+                    }
+                };
+                window.onYouTubeIframeAPIReady?.();
+            `
+        }));
+}
+
 function makeSilentWaveUrl() {
     const sampleRate = 8_000;
     const seconds = 12;

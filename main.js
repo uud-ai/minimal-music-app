@@ -510,7 +510,9 @@ function ensureYouTubePlayer() {
                     playerVars: {
                         autoplay: 0,
                         controls: 0,
-                        playsinline: 1
+                        playsinline: 1,
+                        enablejsapi: 1,
+                        origin: window.location.origin
                     },
                     events: {
                         onReady: event => finish(null, event.target),

@@ -4,6 +4,7 @@ import {
     cacheOfflineAudio,
     installFirebaseStub,
     mockYoutubeSearch,
+    mockYoutubePlayer,
     readEventDatabase,
     seedEventDatabase,
     seedOfflineEventCache
@@ -214,6 +215,26 @@ test('organizer: opens an event, starts its block, and pauses/resumes playback',
     await page.keyboard.press('Escape');
     await expect(fullPlayer).toBeHidden();
     await expect(page.locator(':focus')).toHaveAttribute('id', 'np-open');
+});
+
+test('search playback: sends the selected YouTube result to the player', async ({ page, context }) => {
+    await mockYoutubeSearch(context);
+    await mockYoutubePlayer(context);
+    await page.goto('/');
+
+    await page.getByRole('searchbox', { name: 'Поиск на YouTube' }).fill('Песня для проверки');
+    await page.getByRole('searchbox', { name: 'Поиск на YouTube' }).press('Enter');
+    const result = page.locator('.track-card').filter({ hasText: 'Песня для проверки' });
+    await expect(result).toBeVisible();
+    await result.getByRole('button', { name: 'Играть «Песня для проверки»' }).click();
+
+    await expect.poll(() => page.evaluate(() => window.__youtubeLoadCalls?.length || 0)).toBe(1);
+    await expect.poll(() => page.evaluate(() => window.__youtubeLoadCalls?.[0])).toEqual({
+        video: { videoId: 'e2e-request-video', startSeconds: 0 },
+        origin: 'http://127.0.0.1:4173'
+    });
+    await expect(page.locator('#np-title')).toHaveText('Песня для проверки');
+    await expect(page.locator('body')).toHaveClass(/audio-playing/);
 });
 
 test('account dialog: exposes labeled inputs, traps keyboard focus, and returns focus on close', async ({ page, context }) => {
