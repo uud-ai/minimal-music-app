@@ -170,7 +170,11 @@ npm run dev       # dev-сервер Vite (http://localhost:5173)
 npm run build     # прод-сборка в dist/
 npm run preview   # локальный просмотр сборки
 npm test          # автоматические тесты
+npm run test:e2e  # E2E, адаптивность, офлайн и axe accessibility
 ```
+
+Для первого локального запуска E2E установите браузер Playwright: `npx playwright install chromium`.
+GitHub Actions устанавливает Chromium и запускает E2E вместе с модульными тестами и сборкой.
 
 ### Возможности версии 2.0
 
