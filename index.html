@@ -7,6 +7,7 @@
     <meta name="theme-color" content="#FAF6EA" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#0F1D1B" media="(prefers-color-scheme: dark)">
     <meta name="color-scheme" content="light dark">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta name="description" content="Minimal Events — сценарии, музыка, звуковая панель и интерактивные игры для ведущих.">
     <title>Minimal Events</title>
     
@@ -99,6 +100,7 @@
                         <button id="np-playpause" aria-label="Играть"></button>
                     </div>
                 </div>
+                <div id="playback-error" class="playback-error hidden"></div>
                 <div class="np-progress">
                     <span id="np-current">0:00</span>
                     <input type="range" id="np-seek" min="0" max="100" value="0" step="0.1" aria-label="Перемотка">

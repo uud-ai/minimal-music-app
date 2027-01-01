@@ -150,7 +150,7 @@ export async function mockYoutubeSearch(context) {
             contentType: 'application/json',
             body: JSON.stringify({
                 items: [{
-                    id: { videoId: 'e2e-request-video' },
+                    id: { videoId: 'e2eVideo123' },
                     snippet: {
                         title: 'Песня для проверки',
                         channelTitle: 'Тестовый артист',
@@ -161,7 +161,7 @@ export async function mockYoutubeSearch(context) {
         }));
 }
 
-export async function mockYoutubePlayer(context) {
+export async function mockYoutubePlayer(context, { errorCode = null } = {}) {
     await context.route('https://www.youtube.com/iframe_api', (route) =>
         route.fulfill({
             status: 200,
@@ -176,8 +176,12 @@ export async function mockYoutubePlayer(context) {
                         this.muted = false;
                         this.loadVideoById = (video) => {
                             window.__youtubeLoadCalls.push({ video, origin: options.playerVars.origin });
-                            this.state = 1;
-                            options.events.onStateChange({ data: 1, target: this });
+                            if (${errorCode === null ? 'true' : 'false'}) {
+                                this.state = 1;
+                                options.events.onStateChange({ data: 1, target: this });
+                            } else {
+                                options.events.onError({ data: ${Number(errorCode) || 0} });
+                            }
                         };
                         this.getPlayerState = () => this.state;
                         this.getCurrentTime = () => 1;

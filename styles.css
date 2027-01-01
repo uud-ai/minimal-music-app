@@ -789,6 +789,20 @@ header h1 {
     padding-left: 0;
 }
 
+.playback-error {
+    display: block;
+    color: var(--danger);
+    font-size: 0.72rem;
+    line-height: 1.3;
+}
+
+.playback-error a {
+    color: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
 .event-meta {
     display: flex;
     align-items: center;

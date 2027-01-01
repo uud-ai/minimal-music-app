@@ -230,11 +230,29 @@ test('search playback: sends the selected YouTube result to the player', async (
 
     await expect.poll(() => page.evaluate(() => window.__youtubeLoadCalls?.length || 0)).toBe(1);
     await expect.poll(() => page.evaluate(() => window.__youtubeLoadCalls?.[0])).toEqual({
-        video: { videoId: 'e2e-request-video', startSeconds: 0 },
+        video: { videoId: 'e2eVideo123', startSeconds: 0 },
         origin: 'http://127.0.0.1:4173'
     });
     await expect(page.locator('#np-title')).toHaveText('Песня для проверки');
     await expect(page.locator('body')).toHaveClass(/audio-playing/);
+});
+
+test('YouTube player error 153: explains the failure without marking the track unavailable', async ({ page, context }) => {
+    await mockYoutubeSearch(context);
+    await mockYoutubePlayer(context, { errorCode: 153 });
+    await page.goto('/');
+    const search = page.getByRole('searchbox', { name: 'Поиск на YouTube' });
+    await search.fill('Песня для проверки');
+    await search.press('Enter');
+
+    const result = page.locator('.track-card').filter({ hasText: 'Песня для проверки' });
+    await expect(result).toBeVisible();
+    await result.getByRole('button', { name: 'Играть «Песня для проверки»' }).click();
+    const error = page.locator('#playback-error');
+    await expect(error).toContainText('ошибка 153');
+    await expect(error.locator('a'))
+        .toHaveAttribute('href', 'https://www.youtube.com/watch?v=e2eVideo123');
+    await expect(result).not.toHaveClass(/unavailable/);
 });
 
 test('account dialog: exposes labeled inputs, traps keyboard focus, and returns focus on close', async ({ page, context }) => {
@@ -325,7 +343,7 @@ test('guest order: submits a song and organizer accepts it into the event block'
     }).toBe('accepted');
     await expect.poll(async () => {
         const database = await readEventDatabase(page);
-        return database.events['e2e-event'].blocks[0].tracks.some((track) => track.audio === 'e2e-request-video');
+        return database.events['e2e-event'].blocks[0].tracks.some((track) => track.audio === 'e2eVideo123');
     }).toBe(true);
     await expect(guestPage.locator('.guest-mine')).toContainText('принят');
 

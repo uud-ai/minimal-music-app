@@ -479,6 +479,7 @@ let nextPageToken = null;
 // Асинхронно загружаем скрипт YouTube IFrame API (гостю, заказывающему песню, плеер не нужен)
 let youtubePlayerPromise = null;
 let youtubeRequestId = 0;
+let youtubePlaybackTimer = null;
 
 function ensureYouTubePlayer() {
     if (ytPlayer?.loadVideoById) return Promise.resolve(ytPlayer);
@@ -567,8 +568,11 @@ function onPlayerStateChange(event) {
 // встраивать на сторонние сайты — плеер отдаёт ошибку 150/101 и молча стоит
 function onPlayerError(event) {
     if (isFileSource()) return;
-    console.warn("YouTube не может проиграть трек, код ошибки:", event.data);
-    onPlaybackError();
+    const code = Number(event.data);
+    console.warn("YouTube не может проиграть трек, код ошибки:", code);
+    // 153/5 относятся к плееру/среде в целом, а не к конкретному видео.
+    // Не зачеркиваем из-за них весь список результатов поиска.
+    onPlaybackError({ code, global: code === 153 || code === 5 });
 }
 
 // --- 3.1 СВОИ ФАЙЛЫ: два декодера для плавного сведения соседних треков ---
@@ -703,6 +707,9 @@ function playerSetVolume(volume) {
 }
 
 function onPlaybackPlaying() {
+    clearTimeout(youtubePlaybackTimer);
+    youtubePlaybackTimer = null;
+    document.getElementById('playback-error')?.classList.add('hidden');
     document.body.classList.add('audio-playing');
     gameOnPlaying();
     setPlayPauseIcon(true);
@@ -742,20 +749,51 @@ function onPlaybackEnded() {
 }
 
 // Помечаем трек недоступным и без паузы переходим к следующему
-function onPlaybackError() {
+function onPlaybackError({ code = null, global = false, message = '' } = {}) {
+    clearTimeout(youtubePlaybackTimer);
+    youtubePlaybackTimer = null;
     const track = activeQueue && activeQueue[activeQueueIndex];
-    if (track) {
+    if (track && !global) {
         track.unavailable = true;
+        track.unavailableError = code;
         const shownIndex = currentTracks.indexOf(track);
         if (shownIndex >= 0) markTrackCardUnavailable(shownIndex);
     }
-    if (!playNext()) {
-        document.body.classList.remove('audio-playing');
-        stopProgressLoop();
-        setPlayPauseIcon(false);
-        npTitle.textContent = fpTitle.textContent = 'Трек недоступен';
-        updateShowPlayPause();
-    }
+    if (!global && playNext()) return;
+
+    document.body.classList.remove('audio-playing');
+    stopProgressLoop();
+    setPlayPauseIcon(false);
+    updateShowPlayPause();
+    showPlaybackError(track, code, message);
+}
+
+function showPlaybackError(track, code, detail = '') {
+    const status = document.getElementById('playback-error');
+    const messages = {
+        2: 'Некорректный ID видео.',
+        5: 'Встроенный плеер YouTube не смог запустить видео.',
+        100: 'Видео удалено или доступ ограничен.',
+        101: 'Автор запретил воспроизведение на сторонних сайтах.',
+        150: 'Автор запретил воспроизведение на сторонних сайтах.',
+        153: 'YouTube не подтвердил источник воспроизведения (ошибка 153).',
+        network: 'Не удалось загрузить плеер YouTube. Проверьте сеть и блокировщики.'
+    };
+    const explanation = detail || messages[code] ||
+        (track?.source === 'file'
+            ? 'Не удалось прочитать аудиофайл.'
+            : `YouTube вернул ошибку ${code ?? 'воспроизведения'}.`);
+    status.replaceChildren(
+        el('span', { role: 'status' }, `${explanation} `),
+        track?.audio && track.source !== 'file'
+            ? el('a', {
+                href: `https://www.youtube.com/watch?v=${encodeURIComponent(track.audio)}`,
+                target: '_blank',
+                rel: 'noopener noreferrer'
+            }, 'Открыть на YouTube')
+            : document.createTextNode('')
+    );
+    status.classList.remove('hidden');
 }
 
 // Включает следующий проигрываемый трек очереди; false — если такого нет
@@ -1949,15 +1987,29 @@ function playMusic(track, { crossfade = true } = {}) {
             // Приглушённый запуск разрешён браузерами; звук вернём по PLAYING.
             player.mute();
             player.setVolume(effectiveVolume(masterVolume, ducked));
+            clearTimeout(youtubePlaybackTimer);
+            youtubePlaybackTimer = setTimeout(() => {
+                if (youtubeRequest !== youtubeRequestId || isFileSource() || playerIsPlaying()) return;
+                onPlaybackError({
+                    global: true,
+                    code: 'network',
+                    message: 'YouTube не начал воспроизведение. Проверьте доступ к youtube.com, VPN и блокировщики.'
+                });
+            }, 20_000);
             player.loadVideoById({ videoId: audio, startSeconds, ...(endSeconds ? { endSeconds } : {}) });
         }).catch(error => {
             if (youtubeRequest !== youtubeRequestId || nowPlayingTrack?.audio !== audio) return;
             console.warn('Не удалось запустить YouTube:', error);
             renderShowNow('YouTube без интернета недоступен');
-            onPlaybackError();
+            onPlaybackError({
+                global: true,
+                code: 'network',
+                message: error?.message || 'Не удалось загрузить плеер YouTube. Проверьте сеть и блокировщики.'
+            });
         });
     }
 
+    document.getElementById('playback-error').classList.add('hidden');
     npTitle.textContent = name || '—';
     npArtist.textContent = artist || '';
     npOpen.setAttribute(
