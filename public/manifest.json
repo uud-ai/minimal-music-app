@@ -1,12 +1,18 @@
 {
-  "name": "Minimal Music",
-  "short_name": "MyMusic",
+  "name": "Minimal Events",
+  "short_name": "Minimal Events",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0F1D1B",
   "theme_color": "#0F1D1B",
-  "description": "Мой минималистичный музыкальный плеер",
+  "description": "Сценарии, музыка, игры и пульт ведущего",
   "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "icon-192.png",
       "sizes": "192x192",

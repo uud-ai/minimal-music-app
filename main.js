@@ -1,4 +1,11 @@
 import qrcode from 'qrcode-generator';
+import { Soundboard, SOUNDBOARD_ITEMS } from './src/audio/soundboard.js';
+import { clampVolume, crossfadeLevels, effectiveVolume } from './src/audio/volume.js';
+import { buildReadiness } from './src/offline/readiness.js';
+import { latestAutoBackup, makeEventBackup, parseEventBackup, pushAutoBackup } from './src/events/backup.js';
+import { attachHostHotkeys } from './src/host/hotkeys.js';
+import { makePlaybackRecovery, readPlaybackRecovery, writePlaybackRecovery, clearPlaybackRecovery } from './src/player/recovery.js';
+import { parseM3U, resolveM3UEntries } from './src/player/m3u.js';
 
 // --- 1. РЕГИСТРАЦИЯ SERVICE WORKER (ДЛЯ PWA) ---
 if ('serviceWorker' in navigator) {
@@ -125,7 +132,13 @@ const pickBanner = document.getElementById('pick-banner');
 const loadMoreBtn = document.getElementById('load-more-btn');
 
 const audioWrapper = document.getElementById('audio-wrapper');
-const filePlayer = document.getElementById('file-player');
+let filePlayer = document.getElementById('file-player');
+let spareFilePlayer = document.getElementById('file-player-spare');
+let fileCrossfadeTimer = null;
+let fadeTransitionTriggered = false;
+let masterVolume = 80;
+try { masterVolume = clampVolume(localStorage.getItem('minimal-events:volume') ?? 80); } catch { /* приватный режим */ }
+let ducked = false;
 const uploadBar = document.getElementById('upload-bar');
 const libraryHead = document.getElementById('library-head');
 const npTitle = document.getElementById('np-title');
@@ -515,15 +528,82 @@ function onPlayerError(event) {
     onPlaybackError();
 }
 
-// --- 3.1 СВОИ ФАЙЛЫ: <audio> ---
-filePlayer.addEventListener('play', () => { if (isFileSource()) onPlaybackPlaying(); });
-filePlayer.addEventListener('pause', () => { if (isFileSource() && !filePlayer.ended) onPlaybackPaused(); });
-filePlayer.addEventListener('ended', () => { if (isFileSource()) onPlaybackEnded(); });
-filePlayer.addEventListener('error', () => {
-    if (!isFileSource() || !filePlayer.getAttribute('src')) return;
-    console.warn("Не удалось проиграть файл:", filePlayer.error);
-    onPlaybackError();
-});
+// --- 3.1 СВОИ ФАЙЛЫ: два декодера для плавного сведения соседних треков ---
+function bindFilePlayer(audio) {
+    audio.addEventListener('play', () => {
+        if (audio === filePlayer && isFileSource()) onPlaybackPlaying();
+    });
+    audio.addEventListener('pause', () => {
+        if (audio === filePlayer && isFileSource() && !audio.ended) onPlaybackPaused();
+    });
+    audio.addEventListener('ended', () => {
+        if (audio === filePlayer && isFileSource()) onPlaybackEnded();
+    });
+    audio.addEventListener('loadedmetadata', () => {
+        if (audio !== filePlayer || !isFileSource()) return;
+        const track = playingTrack();
+        if (track && track.source === 'file' && Number(track.cueIn) > 0) {
+            audio.currentTime = Math.min(Number(track.cueIn), Math.max(0, audio.duration - 0.1));
+        }
+    });
+    audio.addEventListener('error', () => {
+        if (audio !== filePlayer || !isFileSource() || !audio.getAttribute('src')) return;
+        console.warn("Не удалось проиграть файл:", audio.error);
+        onPlaybackError();
+    });
+}
+bindFilePlayer(filePlayer);
+bindFilePlayer(spareFilePlayer);
+
+function crossfadeToFile(track) {
+    if (fileCrossfadeTimer) {
+        clearInterval(fileCrossfadeTimer);
+        fileCrossfadeTimer = null;
+        spareFilePlayer.pause();
+    }
+    const outgoing = filePlayer;
+    const incoming = spareFilePlayer;
+    const source = track.audio;
+    incoming.pause();
+    incoming.src = source;
+    incoming.volume = 0;
+    incoming.load();
+    incoming.addEventListener('loadedmetadata', function cueStart() {
+        incoming.removeEventListener('loadedmetadata', cueStart);
+        if (track.cueIn > 0) incoming.currentTime = Math.min(Number(track.cueIn), Math.max(0, incoming.duration - 0.1));
+    });
+    incoming.play().then(() => {
+        currentSource = 'file';
+        filePlayer = incoming;
+        spareFilePlayer = outgoing;
+        onPlaybackPlaying();
+        if (fileCrossfadeTimer) clearInterval(fileCrossfadeTimer);
+        const started = performance.now();
+        const duration = 1800;
+        fileCrossfadeTimer = setInterval(() => {
+            const progress = Math.min(1, (performance.now() - started) / duration);
+            const levels = crossfadeLevels(progress, masterVolume, ducked);
+            outgoing.volume = levels.outgoing;
+            incoming.volume = levels.incoming;
+            if (progress >= 1) {
+                clearInterval(fileCrossfadeTimer);
+                fileCrossfadeTimer = null;
+                outgoing.pause();
+                outgoing.removeAttribute('src');
+                outgoing.load();
+                outgoing.volume = 1;
+            }
+        }, 40);
+    }).catch(error => {
+        console.warn('Не удалось плавно переключить аудиофайл:', error);
+        incoming.pause();
+        incoming.removeAttribute('src');
+        incoming.load();
+        filePlayer = outgoing;
+        currentSource = 'file';
+        playMusic(track, { crossfade: false });
+    });
+}
 
 // --- 3.2 ОБЩИЙ ИНТЕРФЕЙС ПЛЕЕРА ---
 // Трек играет либо в YouTube-плеере (audio — ID видео), либо в <audio>
@@ -573,8 +653,10 @@ function playerGetVolume() {
 }
 
 function playerSetVolume(volume) {
-    if (isFileSource()) filePlayer.volume = Math.max(0, Math.min(1, volume / 100));
-    else if (ytPlayer && ytPlayer.setVolume) ytPlayer.setVolume(volume);
+    masterVolume = clampVolume(volume);
+    if (fileCrossfadeTimer) return;
+    if (isFileSource()) filePlayer.volume = effectiveVolume(masterVolume, ducked) / 100;
+    else if (ytPlayer && ytPlayer.setVolume) ytPlayer.setVolume(effectiveVolume(masterVolume, ducked));
 }
 
 function onPlaybackPlaying() {
@@ -584,6 +666,7 @@ function onPlaybackPlaying() {
     startProgressLoop();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
     updateShowPlayPause();
+    savePlaybackRecovery();
 }
 
 function onPlaybackPaused() {
@@ -593,6 +676,7 @@ function onPlaybackPaused() {
     stopProgressLoop();
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
     updateShowPlayPause();
+    savePlaybackRecovery(true);
 }
 
 function onPlaybackEnded() {
@@ -731,8 +815,23 @@ function startProgressLoop() {
     stopProgressLoop();
     progressInterval = setInterval(() => {
         if (isSeeking) return;
+        savePlaybackRecovery();
         const duration = playerDuration();
         const current = playerTime();
+        const track = playingTrack();
+        const naturalEnd = Number(track && track.cueOut) > 0 ? Math.min(duration || Infinity, Number(track.cueOut)) : duration;
+        if (current > 0 && naturalEnd > 0 && current >= naturalEnd) {
+            onPlaybackEnded();
+            return;
+        }
+        if (currentSource === 'file' && !fadeTransitionTriggered && !activeGame && activeQueueLoop &&
+            activeQueue && activeQueueIndex + 1 < activeQueue.length &&
+            activeQueue[activeQueueIndex + 1]?.source === 'file' &&
+            naturalEnd > current && naturalEnd - current <= 1.8) {
+            fadeTransitionTriggered = true;
+            playNext();
+            return;
+        }
         if (duration > 0) setSeek((current / duration) * 100);
         setTimes(current, duration > 0 ? duration : null);
     }, 500);
@@ -1520,6 +1619,98 @@ async function uploadFile(file, onProgress) {
     });
 }
 
+const eventAudioFileInput = document.getElementById('event-audio-files');
+const eventAudioFolderInput = document.getElementById('event-audio-folder');
+
+for (const input of [eventAudioFileInput, eventAudioFolderInput]) {
+    input.addEventListener('change', () => {
+        const files = [...input.files];
+        input.value = '';
+        importEventAudio(files).catch(error => {
+            console.error('Ошибка импорта папки или M3U:', error);
+            alert(error.message || 'Не удалось импортировать музыкальные файлы.');
+        });
+    });
+}
+
+function isAudioFile(file) {
+    return file.type.startsWith('audio/') || /\.(?:mp3|m4a|aac|wav|ogg|flac|opus)$/i.test(file.name);
+}
+
+async function importEventAudio(selectedFiles) {
+    if (!currentEvent || eventsOffline) {
+        alert('Импорт аудио в сценарий требует подключения к интернету и сохранённого мероприятия.');
+        return;
+    }
+    const files = selectedFiles.filter(isAudioFile);
+    const playlists = selectedFiles.filter(file => /\.(?:m3u|m3u8)$/i.test(file.name));
+    if (!files.length && !playlists.length) {
+        alert('Выберите аудиофайлы или папку с музыкой. Для M3U выберите плейлист вместе с файлами, на которые он ссылается.');
+        return;
+    }
+
+    const status = document.getElementById('upload-status');
+    const uploadedByFile = new Map();
+    const failures = [];
+    for (const [index, file] of files.entries()) {
+        if (file.size > MAX_FILE_BYTES) {
+            failures.push(`${file.name}: больше 25 МБ`);
+            continue;
+        }
+        try {
+            status.textContent = `Импорт ${index + 1} из ${files.length}: ${file.name}`;
+            const uploaded = await uploadFile(file, percent => {
+                status.textContent = `Загрузка ${index + 1} из ${files.length}: ${file.name} · ${percent}%`;
+            });
+            recentUploads.unshift(uploaded);
+            uploadedByFile.set(file, {
+                id: uploaded.key,
+                fileKey: uploaded.key,
+                source: 'file',
+                name: file.name.replace(/\.[a-z0-9]{2,5}$/i, ''),
+                artist_name: `Мой файл · ${formatSize(file.size)}`,
+                audio: `${FILES_API}/files/${encodeFileKey(uploaded.key)}`
+            });
+        } catch (error) {
+            failures.push(`${file.name}: ${error.message}`);
+        }
+    }
+
+    let importedTracks = [...uploadedByFile.values()];
+    const warnings = [];
+    if (playlists.length) {
+        const entries = [];
+        for (const playlist of playlists) entries.push(...parseM3U(await playlist.text()));
+        const resolved = resolveM3UEntries(entries, [...uploadedByFile.keys()]);
+        importedTracks = resolved.tracks.map(item => ({
+            ...uploadedByFile.get(item.file),
+            name: item.name || uploadedByFile.get(item.file)?.name,
+            artist_name: item.artist || uploadedByFile.get(item.file)?.artist_name
+        })).filter(track => track.audio);
+        if (resolved.remote.length) warnings.push(`${resolved.remote.length} внешних URL пропущены`);
+        if (resolved.missing.length) warnings.push(`${resolved.missing.length} строк M3U не совпали с выбранными файлами`);
+        if (resolved.ambiguous.length) warnings.push(`${resolved.ambiguous.length} одинаковых имён невозможно сопоставить`);
+    }
+
+    if (!importedTracks.length) {
+        status.textContent = 'Музыкальные файлы не импортированы.';
+        alert([...failures, ...warnings].join('\n') || 'Не удалось сопоставить M3U со звуковыми файлами.');
+        return;
+    }
+    let block = currentEvent.blocks.find(item => item.id === openBlockId) || currentEvent.blocks[0];
+    if (!block) {
+        block = { id: newBlockId(), title: 'Музыка из импорта', time: '', loop: true, tracks: [] };
+        currentEvent.blocks.push(block);
+    }
+    block.tracks.push(...importedTracks);
+    await saveEvent();
+    openBlockId = block.id;
+    renderEventDetail();
+    if (navLibrary.classList.contains('active')) loadLibrary();
+    status.textContent = `Добавлено в «${block.title}»: ${importedTracks.length} треков`;
+    if (failures.length || warnings.length) alert([...failures, ...warnings].join('\n'));
+}
+
 // --- 10. ВОСПРОИЗВЕДЕНИЕ (YOUTUBE ИЛИ СВОЙ ФАЙЛ) ---
 // Запуск нового списка пользователем (не переход к следующему треку внутри очереди)
 function startList(index, tracks, isLibrary, { loop = true, block = null } = {}) {
@@ -1569,6 +1760,70 @@ function playingTrack() {
     return activeQueue ? activeQueue[activeQueueIndex] || null : null;
 }
 
+let lastRecoveryWrite = 0;
+const resumePlaybackButton = document.getElementById('resume-playback');
+
+function savePlaybackRecovery(force = false) {
+    const track = playingTrack();
+    if (!track || (!force && !playerIsPlaying())) return;
+    const now = Date.now();
+    if (!force && now - lastRecoveryWrite < 5000) return;
+    lastRecoveryWrite = now;
+    const state = makePlaybackRecovery({
+        track,
+        position: playerTime(),
+        block: playingBlock,
+        trackIndex: activeQueueIndex,
+        timestamp: now
+    });
+    writePlaybackRecovery(localStorage, state);
+    renderPlaybackRecovery();
+}
+
+function renderPlaybackRecovery() {
+    const recovery = readPlaybackRecovery(localStorage);
+    const current = playingTrack();
+    const sameTrack = recovery && playerIsPlaying() && current?.audio === recovery.track.audio;
+    if (!recovery || sameTrack) {
+        resumePlaybackButton.classList.add('hidden');
+        return;
+    }
+    resumePlaybackButton.textContent =
+        `Продолжить «${recovery.track.name}» · ${formatTime(recovery.position)}`;
+    resumePlaybackButton.classList.remove('hidden');
+}
+
+async function resumeSavedPlayback() {
+    const recovery = readPlaybackRecovery(localStorage);
+    if (!recovery) {
+        renderPlaybackRecovery();
+        return;
+    }
+    const track = { ...recovery.track, cueIn: recovery.position };
+    if (recovery.eventId) {
+        await loadEvents();
+        const event = events.find(item => item.id === recovery.eventId);
+        const blockIndex = event?.blocks?.findIndex(block => block.id === recovery.blockId) ?? -1;
+        if (!event || blockIndex < 0) {
+            alert('Сценарий из точки восстановления не найден. Проверьте подключение и откройте его вручную.');
+            return;
+        }
+        openEvent(event);
+        playBlock(blockIndex, recovery.trackIndex, recovery.position);
+    } else {
+        startList(0, [track], false, { loop: false });
+    }
+}
+
+resumePlaybackButton.addEventListener('click', () => {
+    resumeSavedPlayback().catch(error => {
+        console.error('Не удалось восстановить позицию:', error);
+        alert('Не удалось продолжить воспроизведение. Проверьте сеть и доступность файла.');
+    });
+});
+window.addEventListener('pagehide', () => savePlaybackRecovery(true));
+renderPlaybackRecovery();
+
 // Где в списке играющий трек: сам объект, а если список собран заново
 // (например, «Недавно играли») — та же песня по ID видео или файлу
 function playingIndexIn(list) {
@@ -1596,17 +1851,29 @@ function updateNowPlayingLikeButton(track, isLibrary) {
     });
 }
 
-function playMusic(track) {
+function playMusic(track, { crossfade = true } = {}) {
     const { audio, name, artist_name: artist } = track;
 
     if (track.source === 'file') {
-        // Сначала переключаем источник — тогда события остановленного YouTube игнорируются
-        currentSource = 'file';
-        if (ytPlayer && ytPlayer.stopVideo) ytPlayer.stopVideo();
-        filePlayer.volume = 1; // могли оставить приглушённым после затухания
-        filePlayer.src = audio;
-        filePlayer.play().catch(error => console.warn("Не удалось запустить файл:", error));
+        if (crossfade && isFileSource() && playerIsPlaying()) {
+            crossfadeToFile(track);
+        } else {
+            // Сначала переключаем источник — тогда события остановленного YouTube игнорируются
+            currentSource = 'file';
+            if (ytPlayer && ytPlayer.stopVideo) ytPlayer.stopVideo();
+            filePlayer.volume = effectiveVolume(masterVolume, ducked) / 100;
+            filePlayer.src = audio;
+            filePlayer.play().catch(error => console.warn("Не удалось запустить файл:", error));
+        }
     } else {
+        if (fileCrossfadeTimer) {
+            clearInterval(fileCrossfadeTimer);
+            fileCrossfadeTimer = null;
+            spareFilePlayer.pause();
+            spareFilePlayer.removeAttribute('src');
+            spareFilePlayer.load();
+            filePlayer.volume = effectiveVolume(masterVolume, ducked) / 100;
+        }
         if (!ytPlayer || !ytPlayer.loadVideoById) {
             // Без сети скрипт YouTube не загрузится вовсе — пропускаем трек, как недоступный
             console.warn("Плеер YouTube еще не загрузился.");
@@ -1622,8 +1889,10 @@ function playMusic(track) {
         // если клик пришёл не напрямую в iframe плеера, а приглушённое всегда разрешено.
         // Звук возвращаем в onPlayerStateChange, как только видео реально заиграло.
         ytPlayer.mute();
-        ytPlayer.setVolume(100); // могли оставить приглушённой после затухания
-        ytPlayer.loadVideoById(audio);
+        ytPlayer.setVolume(effectiveVolume(masterVolume, ducked));
+        const startSeconds = Math.max(0, Number(track.cueIn) || 0);
+        const endSeconds = Number(track.cueOut) > startSeconds ? Number(track.cueOut) : undefined;
+        ytPlayer.loadVideoById({ videoId: audio, startSeconds, ...(endSeconds ? { endSeconds } : {}) });
     }
 
     npTitle.textContent = name || '—';
@@ -1639,6 +1908,7 @@ function playMusic(track) {
     renderShowNow();
 
     console.log("Играет:", name);
+    fadeTransitionTriggered = false;
 }
 
 // --- 10.1 ПЛЕЕР НА ВЕСЬ ЭКРАН ---
@@ -1890,7 +2160,10 @@ function getOfflineEvents() {
 
 function storeOfflineEvent(ev) {
     const all = getOfflineEvents();
-    all[ev.id] = { id: ev.id, title: ev.title, type: ev.type, date: ev.date, blocks: ev.blocks };
+    all[ev.id] = {
+        id: ev.id, uid: ev.uid || '', title: ev.title, type: ev.type, date: ev.date,
+        blocks: ev.blocks || [], emergencyTracks: ev.emergencyTracks || []
+    };
     try {
         localStorage.setItem(OFFLINE_EVENTS_KEY, JSON.stringify(all));
     } catch (error) {
@@ -1906,16 +2179,20 @@ function removeOfflineEvent(id) {
 
 function eventFileTracks(ev) {
     const seen = new Set();
-    return ev.blocks.flatMap(b => b.tracks)
+    return [...(ev.blocks || []).flatMap(b => b.tracks || []), ...(ev.emergencyTracks || [])]
         .filter(t => t.source === 'file' && !seen.has(t.audio) && seen.add(t.audio));
 }
 
 async function countCachedFiles(ev) {
     const files = eventFileTracks(ev);
     if (!('caches' in window) || files.length === 0) return { cached: 0, total: files.length };
-    const cache = await caches.open(FILES_CACHE);
-    const hits = await Promise.all(files.map(t => cache.match(t.audio, { ignoreVary: true })));
-    return { cached: hits.filter(Boolean).length, total: files.length };
+    try {
+        const cache = await caches.open(FILES_CACHE);
+        const hits = await Promise.all(files.map(t => cache.match(t.audio, { ignoreVary: true }).catch(() => null)));
+        return { cached: hits.filter(Boolean).length, total: files.length };
+    } catch {
+        return { cached: 0, total: files.length };
+    }
 }
 
 async function downloadEventForOffline(button) {
@@ -1954,15 +2231,37 @@ async function downloadEventForOffline(button) {
 
 // Подпись под кнопкой: сколько своих файлов уже на устройстве и что с YouTube
 async function renderOfflineStatus(ev, node) {
+    const files = eventFileTracks(ev);
     const { cached, total } = await countCachedFiles(ev);
-    const ytCount = ev.blocks.flatMap(b => b.tracks).filter(t => t.source !== 'file').length;
-    const saved = !!getOfflineEvents()[ev.id];
-    const parts = [];
-    if (total) parts.push(`своих файлов на устройстве: ${cached} из ${total}`);
-    else parts.push('своих файлов в сценарии нет');
-    if (ytCount) parts.push(`треки YouTube (${ytCount}) без интернета не играют`);
-    if (saved && cached === total) parts.unshift('✓ готово к работе без сети');
-    node.textContent = parts.join(' · ');
+    let cache = null;
+    try { if ('caches' in window) cache = await caches.open(FILES_CACHE); } catch { /* показываем все файлы как несохранённые */ }
+    const cachedUrls = new Set();
+    if (cache) await Promise.all(files.map(async track => {
+        try { if (await cache.match(track.audio, { ignoreVary: true })) cachedUrls.add(track.audio); } catch { /* считается отсутствующим */ }
+    }));
+    const saved = Boolean(getOfflineEvents()[ev.id]);
+    const backupExists = Boolean(latestAutoBackup(localStorage, ev.uid || 'offline', ev.id));
+    let soundTestAt = 0;
+    try {
+        const testAt = Number(localStorage.getItem(`minimal-events:sound-test:${ev.id}`)) || 0;
+        if (Date.now() - testAt < 24 * 60 * 60 * 1000) soundTestAt = testAt;
+    } catch { /* приватный режим */ }
+    const readiness = buildReadiness({
+        fileTracks: files,
+        cachedUrls,
+        blocks: ev.blocks,
+        scenarioSaved: saved,
+        backupExists,
+        soundSupported: Boolean(window.AudioContext || window.webkitAudioContext),
+        soundTestAt
+    });
+    const heading = el('strong', { class: readiness.readyOffline ? 'readiness-title ready' : 'readiness-title partial' },
+        readiness.readyOffline ? '✅ Полностью готово к офлайну' : '⚠️ Частичная готовность — проверьте пункты ниже');
+    const checks = el('ul', { class: 'readiness-checks' }, ...readiness.checks.map(check =>
+        el('li', { class: check.ok ? 'check-ok' : 'check-warning' },
+            check.ok ? '✅ ' : '⚠️ ', check.label)));
+    node.replaceChildren(heading, checks);
+    node.dataset.ready = String(readiness.readyOffline && saved);
 }
 
 function renderEventsList() {
@@ -1991,7 +2290,9 @@ function renderEventsList() {
                     el('span', {}, `${formatEventDate(ev.date)} · ${info.label} · блоков: ${(ev.blocks || []).length}`)));
         }));
 
-    eventsView.replaceChildren(form, list);
+    eventsView.replaceChildren(form,
+        el('button', { type: 'button', class: 'ghost-btn', dataset: { action: 'import-backup' } }, ico('download'), 'Импортировать резервную копию'),
+        list);
 }
 
 async function createEvent(title, type, date) {
@@ -2005,6 +2306,7 @@ async function createEvent(title, type, date) {
         const data = { uid: fb.getCurrentUser().uid, title, type, date, blocks, createdAt: Date.now() };
         const ref = await fb.addDoc(fb.collection(fb.db, "events"), data);
         const ev = { id: ref.id, ...data };
+        ev._autoBackupCount = pushAutoBackup(localStorage, data.uid, ev);
         events.push(ev);
         openEvent(ev);
     } catch (error) {
@@ -2016,7 +2318,9 @@ async function createEvent(title, type, date) {
 function openEvent(ev) {
     // Старые или повреждённые документы могут быть без блоков/треков — не падаем на них
     ev.blocks = (ev.blocks || []).map(b => ({ ...b, tracks: b.tracks || [] }));
+    ev.emergencyTracks = Array.isArray(ev.emergencyTracks) ? ev.emergencyTracks : [];
     currentEvent = ev;
+    pushAutoBackup(localStorage, currentEvent.uid || 'offline', currentEvent);
     startRequests(ev);
     renderEventDetail();
     window.scrollTo(0, 0);
@@ -2024,11 +2328,18 @@ function openEvent(ev) {
 
 // Сохраняем мероприятие целиком — блоков немного, а так проще не разъехаться
 async function saveEvent() {
-    if (!currentEvent || eventsOffline) return; // без сети работаем по копии, не сохраняем
-    const { id, title, date, type, blocks } = currentEvent;
+    if (!currentEvent) return;
+    if (eventsOffline) {
+        currentEvent._autoBackupCount = pushAutoBackup(localStorage, currentEvent.uid || 'offline', currentEvent);
+        storeOfflineEvent(currentEvent);
+        return;
+    }
     try {
         const fb = await loadFirebase();
-        await fb.updateDoc(fb.doc(fb.db, "events", id), { title, date, type, blocks });
+        await fb.authReady;
+        currentEvent._autoBackupCount = pushAutoBackup(localStorage, fb.getCurrentUser().uid, currentEvent);
+        const { id, title, date, type, blocks, emergencyTracks } = currentEvent;
+        await fb.updateDoc(fb.doc(fb.db, "events", id), { title, date, type, blocks, emergencyTracks });
         if (getOfflineEvents()[id]) storeOfflineEvent(currentEvent);
         syncPublicTitle(currentEvent);
     } catch (error) {
@@ -2037,10 +2348,81 @@ async function saveEvent() {
     }
 }
 
+function downloadJson(filename, value) {
+    const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportCurrentEvent() {
+    if (!currentEvent) return;
+    const safeTitle = currentEvent.title.replace(/[^\p{L}\p{N}-]+/gu, '-').replace(/^-|-$/g, '') || 'event';
+    downloadJson(`${safeTitle}-minimal-events.json`, makeEventBackup(currentEvent));
+}
+
+async function restoreLatestEventBackup() {
+    if (!currentEvent) return;
+    try {
+        const fb = await loadFirebase();
+        await fb.authReady;
+        const backup = latestAutoBackup(localStorage, fb.getCurrentUser().uid, currentEvent.id);
+        if (!backup) {
+            alert('На этом устройстве пока нет автокопии. Можно импортировать ранее экспортированный JSON.');
+            return;
+        }
+        if (!confirm(`Восстановить автокопию от ${new Date(backup.createdAt).toLocaleString('ru-RU')}? Текущая версия останется в истории автокопий.`)) return;
+        const restored = parseEventBackup(backup);
+        Object.assign(currentEvent, restored);
+        saveEvent();
+        renderEventDetail();
+    } catch (error) {
+        console.error('Ошибка восстановления автокопии:', error);
+        alert(error.message || 'Не удалось восстановить автокопию.');
+    }
+}
+
+document.getElementById('backup-file').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+        const backup = parseEventBackup(await file.text());
+        const fb = await loadFirebase();
+        await fb.authReady;
+        const uid = fb.getCurrentUser().uid;
+        if (!confirm(`Импортировать «${backup.title}» как новое мероприятие?`)) return;
+        const data = { ...backup, uid, createdAt: Date.now() };
+        const ref = await fb.addDoc(fb.collection(fb.db, 'events'), data);
+        const imported = { id: ref.id, ...data };
+        pushAutoBackup(localStorage, uid, imported);
+        events.push(imported);
+        openEvent(imported);
+    } catch (error) {
+        console.error('Ошибка импорта резервной копии:', error);
+        alert(error.message || 'Не удалось импортировать мероприятие.');
+    }
+});
+
+async function startRehearsal() {
+    if (!currentEvent || !currentEvent.blocks.length) {
+        alert('Добавьте в программу хотя бы один блок для репетиции.');
+        return;
+    }
+    setRehearsalMode(true);
+    openShowMode();
+    updateRehearsalState();
+    const first = currentEvent.blocks.findIndex(block => block.tracks.length || block.game);
+    playBlock(first < 0 ? 0 : first);
+}
+
 function renderEventDetail() {
     const ev = currentEvent;
     const info = eventTypeInfo(ev.type);
-    const offlineStatus = el('p', { class: 'offline-status' }, '…');
+    const offlineStatus = el('section', { class: 'offline-status readiness-panel', 'aria-live': 'polite' }, 'Проверяем готовность…');
 
     const header = el('div', { class: 'event-header' },
         el('button', { class: 'link-btn', dataset: { action: 'back' } }, ico('arrowLeft'), 'Все мероприятия'),
@@ -2050,7 +2432,15 @@ function renderEventDetail() {
             el('input', { type: 'date', value: ev.date || '', dataset: { field: 'date' } })),
         el('div', { class: 'event-actions' },
             el('button', { class: 'primary-btn', dataset: { action: 'show' } }, ico('stage'), 'Режим ведущего'),
+            el('button', { class: 'ghost-btn', dataset: { action: 'rehearsal' } }, ico('play'), 'Репетиция'),
+            el('button', { class: 'ghost-btn', dataset: { action: 'test-sound' } }, ico('signal'), 'Проверка звука'),
+            el('button', { class: 'ghost-btn', dataset: { action: 'import-event-folder' } }, ico('folder'), 'Импорт папки'),
+            el('button', { class: 'ghost-btn', dataset: { action: 'import-event-m3u' } }, ico('download'), 'M3U + файлы'),
+            el('button', { class: 'ghost-btn', dataset: { action: 'set-emergency' } }, ico('signal'), `Аварийный плейлист (${ev.emergencyTracks.length})`),
+            el('button', { class: 'ghost-btn', dataset: { action: 'play-emergency' }, disabled: !ev.emergencyTracks.length }, ico('play'), 'Запустить аварийный'),
             el('button', { class: 'ghost-btn', dataset: { action: 'duplicate' }, title: 'Копия сценария с треками' }, ico('copy'), 'Копия'),
+            el('button', { class: 'ghost-btn', dataset: { action: 'export-backup' } }, ico('download'), 'Экспорт JSON'),
+            el('button', { class: 'ghost-btn', dataset: { action: 'restore-backup' } }, ico('arrowLeft'), 'Восстановить автокопию'),
             el('button', { class: 'ghost-btn icon-only', dataset: { action: 'delete-event' }, 'aria-label': 'Удалить мероприятие' }, ico('trash'))),
         el('button', { class: 'ghost-btn', dataset: { action: 'download' } }, ico('download'), 'Скачать для офлайна'),
         offlineStatus,
@@ -2068,6 +2458,12 @@ function renderEventDetail() {
                 el('li', {},
                     el('button', { class: 'mini-btn', dataset: { action: 'play-track', block: i, track: t }, 'aria-label': 'Играть' }, ico('play')),
                     el('span', { class: 'block-track-name' }, track.source === 'file' ? ico('folder') : null, track.name),
+                    el('label', { class: 'cue-control' }, 'Старт, сек',
+                        el('input', { type: 'number', min: 0, step: 1, value: Number(track.cueIn) || 0,
+                            dataset: { field: 'cue-in', block: i, track: t }, 'aria-label': `Начало фрагмента ${track.name}` })),
+                    el('label', { class: 'cue-control' }, 'Конец, сек',
+                        el('input', { type: 'number', min: 0, step: 1, value: Number(track.cueOut) || 0,
+                            dataset: { field: 'cue-out', block: i, track: t }, 'aria-label': `Конец фрагмента ${track.name}` })),
                     el('button', { class: 'mini-btn', dataset: { action: 'remove-track', block: i, track: t }, 'aria-label': 'Убрать' }, ico('close')))));
 
         const head = el('div', { class: 'tl-row' },
@@ -2152,6 +2548,51 @@ eventsView.addEventListener('click', (e) => {
         case 'download':
             downloadEventForOffline(target);
             break;
+        case 'import-backup':
+            document.getElementById('backup-file').click();
+            break;
+        case 'export-backup':
+            exportCurrentEvent();
+            break;
+        case 'restore-backup':
+            restoreLatestEventBackup();
+            break;
+        case 'rehearsal':
+            startRehearsal();
+            break;
+        case 'test-sound':
+            if (!soundboard.play('bell')) {
+                alert('Звуковая проверка недоступна в этом браузере.');
+            } else {
+                try { localStorage.setItem(`minimal-events:sound-test:${currentEvent.id}`, String(Date.now())); } catch { /* приватный режим */ }
+                renderEventDetail();
+            }
+            break;
+        case 'import-event-folder':
+            eventAudioFolderInput.click();
+            break;
+        case 'import-event-m3u':
+            eventAudioFileInput.click();
+            break;
+        case 'set-emergency': {
+            const block = currentEvent.blocks.find(item => item.id === openBlockId) || currentEvent.blocks[0];
+            const tracks = (block?.tracks || []).filter(track => track.source === 'file');
+            if (!tracks.length) {
+                alert('В выбранном блоке нет локальных аудиофайлов. Импортируйте свои файлы или откройте нужный блок.');
+                break;
+            }
+            const existing = new Set(currentEvent.emergencyTracks.map(track => track.audio));
+            currentEvent.emergencyTracks.push(...tracks.filter(track => !existing.has(track.audio)).map(track => ({ ...track })));
+            saveEvent();
+            renderEventDetail();
+            break;
+        }
+        case 'play-emergency':
+            if (currentEvent.emergencyTracks.length) {
+                startList(0, currentEvent.emergencyTracks.map(track => ({ ...track })), false, { loop: true });
+                if (showMode.classList.contains('open')) renderShowNow('Аварийный плейлист');
+            }
+            break;
         case 'duplicate':
             duplicateEvent();
             break;
@@ -2218,6 +2659,14 @@ eventsView.addEventListener('change', (e) => {
     const block = currentEvent.blocks[Number(e.target.dataset.block)];
     const value = e.target.value;
 
+    if (field === 'cue-in' || field === 'cue-out') {
+        const track = block?.tracks[Number(e.target.dataset.track)];
+        if (!track) return;
+        track[field === 'cue-in' ? 'cueIn' : 'cueOut'] = Math.max(0, Number(value) || 0);
+        if (field === 'cue-in' && track.cueOut && track.cueOut <= track.cueIn) track.cueOut = 0;
+        saveEvent();
+        return;
+    }
     if (field === 'title') currentEvent.title = value.trim() || currentEvent.title;
     else if (field === 'date') currentEvent.date = value;
     else if (field === 'time') block.time = value;
@@ -2353,7 +2802,7 @@ function fadeOutThen(callback, ms = 1200) {
     }, ms / steps);
 }
 
-function playBlock(blockIndex, trackIndex = 0) {
+function playBlock(blockIndex, trackIndex = 0, startAt = 0) {
     const ev = currentEvent;
     const block = ev && ev.blocks[blockIndex];
     if (!block) return;
@@ -2372,6 +2821,7 @@ function playBlock(blockIndex, trackIndex = 0) {
         } else {
             // Копия треков — пометки «недоступен» не должны попасть в сохранённое мероприятие
             const tracks = block.tracks.map(t => ({ ...t }));
+            if (startAt > 0 && tracks[trackIndex]) tracks[trackIndex].cueIn = startAt;
             startList(trackIndex, tracks, false, { loop: block.loop, block: { eventId: ev.id, blockId: block.id } });
         }
         if (!eventsView.classList.contains('hidden') && currentEvent === ev) renderEventDetail();
@@ -2389,6 +2839,12 @@ const showBlockTitle = document.getElementById('show-block-title');
 const showTrackTitle = document.getElementById('show-track-title');
 const showBlocks = document.getElementById('show-blocks');
 const showPlayPause = document.getElementById('show-playpause');
+const showVolume = document.getElementById('show-volume');
+const showDuck = document.getElementById('show-duck');
+const showRehearsal = document.getElementById('show-rehearsal');
+const soundboard = new Soundboard();
+let rehearsalMode = false;
+let rehearsalPreviousVolume = null;
 let clockTimer = null;
 let wakeLock = null;
 
@@ -2405,6 +2861,7 @@ function openShowMode() {
     syncWakeLock();
     renderShowNow();
     renderShowBlocks();
+    updateRehearsalState();
     updateShowPlayPause();
 }
 
@@ -2414,10 +2871,67 @@ function closeShowMode(fromHistory = false) {
     showMode.classList.remove('open');
     showMode.setAttribute('inert', '');
     document.body.classList.remove('show-open');
+    setRehearsalMode(false);
     clearInterval(clockTimer);
     syncWakeLock(); // если включено «Не гасить экран», замок остаётся
     if (currentEvent && !eventsView.classList.contains('hidden')) renderEventDetail();
 }
+
+function updateRehearsalState() {
+    showRehearsal.textContent = rehearsalMode ? 'Репетиция: вкл.' : 'Репетиция';
+    showRehearsal.setAttribute('aria-pressed', String(rehearsalMode));
+    showMode.classList.toggle('is-rehearsal', rehearsalMode);
+}
+
+function setRehearsalMode(enabled) {
+    const next = Boolean(enabled);
+    if (next === rehearsalMode) return;
+    if (next) {
+        rehearsalPreviousVolume = masterVolume;
+        masterVolume = Math.min(masterVolume, 35);
+    } else if (rehearsalPreviousVolume !== null) {
+        masterVolume = rehearsalPreviousVolume;
+        rehearsalPreviousVolume = null;
+    }
+    rehearsalMode = next;
+    showVolume.value = String(masterVolume);
+    playerSetVolume(masterVolume);
+    updateRehearsalState();
+}
+
+function renderSoundboard() {
+    const heading = el('h3', {}, 'Звуковые эффекты · клавиши 1–8');
+    document.getElementById('show-soundboard').replaceChildren(heading,
+        ...SOUNDBOARD_ITEMS.map(([name, label]) => {
+            const button = el('button', { type: 'button', class: 'soundboard-btn', dataset: { sound: name } }, label);
+            button.addEventListener('click', () => soundboard.play(name));
+            return button;
+        })
+    );
+}
+renderSoundboard();
+attachHostHotkeys(document, {
+    isOpen: () => showMode.classList.contains('open'),
+    sounds: soundboard,
+    items: SOUNDBOARD_ITEMS,
+    togglePlayback: () => showPlayPause.click(),
+    nextBlock: () => document.getElementById('show-next').click()
+});
+showVolume.value = String(masterVolume);
+showVolume.addEventListener('input', () => {
+    masterVolume = clampVolume(showVolume.value);
+    try { localStorage.setItem('minimal-events:volume', String(masterVolume)); } catch { /* приватный режим */ }
+    playerSetVolume(masterVolume);
+});
+showDuck.addEventListener('click', () => {
+    ducked = !ducked;
+    showDuck.setAttribute('aria-pressed', String(ducked));
+    showDuck.textContent = ducked ? 'Вернуть громкость' : 'Приглушить';
+    playerSetVolume(masterVolume);
+});
+showRehearsal.addEventListener('click', () => {
+    setRehearsalMode(!rehearsalMode);
+});
 
 function updateClock() {
     showClock.textContent = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });

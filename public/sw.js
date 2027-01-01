@@ -1,4 +1,4 @@
-const CACHE_NAME = 'music-app-shell-v9';
+const CACHE_NAME = 'minimal-events-shell-v10';
 
 // Свои аудиофайлы, скачанные кнопкой «Скачать для офлайна» в мероприятии.
 // Кладёт их туда сама страница (main.js), воркер только отдаёт. Имя без версии:
@@ -16,6 +16,7 @@ const PRECACHE_ASSETS = [
   './',
   './index.html',
   './manifest.json',
+  './icon.svg',
   './favicon.svg',
   './icon-192.png',
   './icon-512.png',

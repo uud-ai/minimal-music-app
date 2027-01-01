@@ -7,10 +7,11 @@
     <meta name="theme-color" content="#FAF6EA" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#0F1D1B" media="(prefers-color-scheme: dark)">
     <meta name="color-scheme" content="light dark">
-    <title>Minimal Music</title>
+    <meta name="description" content="Minimal Events — сценарии, музыка, звуковая панель и интерактивные игры для ведущих.">
+    <title>Minimal Events</title>
     
     <link rel="manifest" href="manifest.json">
-    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="icon" href="icon-192.png" type="image/png" sizes="192x192">
     <link rel="apple-touch-icon" href="apple-touch-icon.png">
     
@@ -25,7 +26,7 @@
     <div id="app">
         <header>
             <div class="header-row">
-                <h1>My Music</h1>
+                <h1>Minimal Events</h1>
                 <button id="account-btn" aria-label="Войти в аккаунт">Войти</button>
             </div>
             <div class="search-container" id="search-container">
@@ -35,6 +36,8 @@
         </header>
 
         <main id="player-container">
+            <input id="backup-file" class="hidden" type="file" accept="application/json,.json">
+            <button id="resume-playback" class="resume-banner hidden" type="button"></button>
             <div id="pick-banner" class="hidden"></div>
             <!-- Заголовок «Моей музыки»: сколько треков, «Слушать всё» и «Перемешать» -->
             <div id="library-head" class="hidden"></div>
@@ -46,6 +49,8 @@
                 </label>
                 <span id="upload-status">MP3 и другие аудиофайлы, до 25 МБ каждый</span>
             </div>
+            <input id="event-audio-files" class="hidden" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac,.m3u,.m3u8" multiple>
+            <input id="event-audio-folder" class="hidden" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac,.m3u,.m3u8" webkitdirectory directory multiple>
             <div id="track-list">
             </div>
             <button id="load-more-btn" class="hidden">Ещё</button>
@@ -76,6 +81,7 @@
             </div>
             <!-- Свои файлы из облака играют здесь; треки YouTube — в плеере режима ведущего -->
             <audio id="file-player" preload="auto"></audio>
+            <audio id="file-player-spare" preload="auto"></audio>
         </div>
 
         <!-- Плеер на весь экран: большая обложка, размытый фон из неё, перемотка и
@@ -125,12 +131,21 @@
             </div>
             <!-- Панель идущей игры: «Замри», «Угадай мелодию», бинго -->
             <div id="show-game"></div>
+            <div class="show-master-controls">
+                <label for="show-volume">Громкость</label>
+                <input id="show-volume" type="range" min="0" max="100" value="80" aria-label="Общая громкость">
+                <button id="show-duck" type="button" aria-pressed="false">Приглушить</button>
+                <button id="show-rehearsal" type="button" aria-pressed="false">Репетиция</button>
+            </div>
             <div class="show-controls">
                 <button id="show-stop"><svg class="ic" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>Стоп</button>
                 <button id="show-playpause"><svg class="ic" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5v13a.6.6 0 0 0 .9.5l10.2-6.5a.6.6 0 0 0 0-1L8.9 5a.6.6 0 0 0-.9.5z" fill="currentColor"/></svg>Играть</button>
                 <button id="show-next">Следующий блок<svg class="ic" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5.5v13l9.5-6.5z" fill="currentColor"/><path d="M18.5 5.5v13"/></svg></button>
             </div>
             <ol id="show-blocks"></ol>
+            <section id="show-soundboard" class="soundboard" aria-label="Звуковая панель">
+                <h3>Звуковые эффекты · клавиши 1–8</h3>
+            </section>
             <div id="show-requests-panel" class="hidden"></div>
             <div id="freeze-overlay" class="hidden">
                 <p class="freeze-title">ЗАМРИ!</p>

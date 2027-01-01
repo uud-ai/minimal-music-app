@@ -109,7 +109,8 @@ header h1 {
     font-family: var(--font-display);
     font-style: italic;
     font-weight: 600;
-    font-size: 2.15rem;
+    font-size: clamp(1.55rem, 7vw, 2.15rem);
+    white-space: nowrap;
     line-height: 1;
     letter-spacing: 0.005em;
     color: var(--ink);
@@ -763,11 +764,63 @@ header h1 {
 
 .event-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
 }
 
 .event-actions .primary-btn {
     flex: 1;
+}
+
+.cue-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--muted);
+    font-size: 0.72rem;
+    white-space: nowrap;
+}
+
+.cue-control input {
+    width: 58px;
+    min-height: 34px;
+    padding: 4px 5px !important;
+}
+
+.offline-status {
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.offline-status[data-ready="true"] { color: #38724a; }
+.offline-status[data-ready="false"] { color: var(--muted); }
+
+.readiness-panel {
+    display: block;
+    margin: 4px 0 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+}
+.readiness-title { display: block; margin-bottom: 7px; color: var(--ink); }
+.readiness-title.ready { color: #38724a; }
+.readiness-title.partial { color: #93651a; }
+.readiness-checks { display: grid; gap: 4px; padding: 0; margin: 0; list-style: none; }
+.readiness-checks li { font-size: 0.84rem; line-height: 1.4; }
+.readiness-checks .check-ok { color: #38724a; }
+.readiness-checks .check-warning { color: var(--muted); }
+.resume-banner {
+    display: block;
+    width: calc(100% - 32px);
+    margin: 12px 16px 0;
+    padding: 11px 14px;
+    border: 1px solid var(--accent);
+    border-radius: 12px;
+    background: var(--tint);
+    color: var(--accent);
+    font-weight: 600;
+    text-align: left;
 }
 
 .block-card {
@@ -831,6 +884,7 @@ header h1 {
 
 .block-tracks li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     padding: 4px 0;
@@ -886,6 +940,62 @@ body.show-open {
     justify-content: space-between;
     gap: 12px;
 }
+
+.show-master-controls {
+    display: grid;
+    grid-template-columns: auto minmax(64px, 1fr) auto auto;
+    align-items: center;
+    gap: 8px;
+    color: var(--stage-muted);
+    font-size: 0.8rem;
+}
+
+.show-master-controls input[type="range"] { width: 100%; accent-color: var(--stage-accent); }
+.show-master-controls button {
+    min-height: 38px;
+    padding: 5px 7px;
+    border: 1px solid var(--stage-line-strong);
+    border-radius: 9px;
+    background: transparent;
+    color: var(--stage-ink);
+    font: inherit;
+    white-space: nowrap;
+}
+.show-master-controls button[aria-pressed="true"] {
+    background: var(--stage-tint);
+    border-color: var(--stage-accent);
+    color: var(--stage-accent);
+}
+.is-rehearsal #show-event-title::after {
+    content: " · РЕПЕТИЦИЯ";
+    color: var(--stage-accent);
+    font-size: 0.7rem;
+}
+
+.soundboard {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 7px;
+}
+.soundboard h3 {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--stage-muted);
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+.soundboard-btn {
+    min-height: 40px;
+    padding: 5px 3px;
+    border: 1px solid var(--stage-line);
+    border-radius: 9px;
+    background: var(--stage-surface);
+    color: var(--stage-ink);
+    font: inherit;
+    font-size: 0.72rem;
+    overflow-wrap: anywhere;
+}
+.soundboard-btn:active { transform: scale(0.97); background: var(--stage-tint); }
 
 .show-heading {
     display: flex;
@@ -2292,6 +2402,22 @@ body.full-player-open {
     #fp-title {
         font-size: 1.5rem;
     }
+}
+
+@media (max-width: 420px) {
+    .show-master-controls {
+        grid-template-columns: auto minmax(54px, 1fr);
+    }
+    .show-master-controls button { white-space: normal; }
+    .show-master-controls button:last-child { justify-self: end; }
+    .soundboard { gap: 5px; }
+    .soundboard-btn { font-size: 0.66rem; }
+}
+
+@media (max-height: 700px) {
+    #show-mode { gap: 8px; }
+    #show-video { max-height: 23vh; }
+    .show-controls button { padding-block: 11px; }
 }
 
 /* --- 18. «МОЯ МУЗЫКА» И СТАРТОВЫЙ ЭКРАН ПОИСКА --- */
